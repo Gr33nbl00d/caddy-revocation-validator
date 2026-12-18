@@ -275,7 +275,7 @@ Configures OCSP revocation checks
 ### default_cache_duration
 The default time to cache OCSP responses valid time units are “ns”, “us” (or “µs”), “ms”, “s”, “m”, “h”
 If the default time is zero no caching will be performed.
-If the OCSP responder has defined a "NextUpdate" time the caching time will be time from now on till the next update,
+If the OCSP responder has defined a "NextUpdate" time the caching time will be time from now on till the next update (plus 5 minutes clock skew tolerance),
 in this case default_cache_duration will be ignored
 
 ## trusted_responder_certs_files
@@ -283,6 +283,17 @@ in this case default_cache_duration will be ignored
 These certificates will be used to verify OCSP response signature if the ocsp response signature cert is not part of the client cert chain.
 If the signature cert is part of the client cert chain there is no need to configure a certificate here.
 PEM and DER encoding are both supported
+
+### OCSP response validation
+An OCSP response is only used if all of the following hold (RFC 6960 section 3.2):
+* It contains an answer for the serial number of the client certificate, and that answer names the certificate's issuer.
+* It is signed by one of:
+  * the issuer of the client certificate,
+  * a delegated responder certificate issued by the issuer, which has the OCSP signing extended key usage and is currently valid,
+  * a certificate from `trusted_responder_certs_files`, or a delegated responder certificate issued by one of them.
+* It is fresh. `thisUpdate` must not be in the future and `nextUpdate` (if present) must not have passed, with a tolerance of 5 minutes for clock skew.
+
+A response that fails these checks is ignored and the next OCSP server is tried. If no server gives a valid response, OCSP can't decide (see [mode](#mode) and [ocsp_aia_strict](#ocsp_aia_strict)).
 
 ### ocsp_aia_strict
 Configures if OCSP checking is mandatory to allow a connection if AIA is defined (Optional) (Default: false)
@@ -330,7 +341,6 @@ Some features are still missing:
 * Check CRL nextupdate field if the CRL is outdated/make configurable what to do / allow grace time
 * Support AIA extension to retrieve certificate from url if defined (CRL+OCSP)
 * OCSP Caching is not fully compliant with RFC 5019 Setion 6 - Caching Recommendations as HTTP caching directives are not used
-* Check freshness of ocsp response by checking nextUpdate value if present. If outdated make configurable what to do / allow grace time
 
 Some technical debt:
 

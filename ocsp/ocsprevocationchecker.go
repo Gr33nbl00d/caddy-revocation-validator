@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"crypto"
 	"crypto/x509"
-	"errors"
 	"fmt"
 	"github.com/gr33nbl00d/caddy-revocation-validator/config"
 	"github.com/gr33nbl00d/caddy-revocation-validator/core"
@@ -20,14 +19,19 @@ import (
 	"time"
 )
 
-const (
-	maxClockSkew = 900 * time.Second
-)
-
 type OCSPRevocationChecker struct {
 	ocspConfig *config.OCSPConfigParsed
 	logger     *zap.Logger
 	cache      *cache2go.CacheTable
+	// now returns the current time. Tests replace it, nil means time.Now.
+	now func() time.Time
+}
+
+func (c *OCSPRevocationChecker) currentTime() time.Time {
+	if c.now != nil {
+		return c.now()
+	}
+	return time.Now()
 }
 
 func (c *OCSPRevocationChecker) IsRevoked(clientCertificate *x509.Certificate, verifiedChains [][]*x509.Certificate) (*core.RevocationStatus, error) {
@@ -35,7 +39,12 @@ func (c *OCSPRevocationChecker) IsRevoked(clientCertificate *x509.Certificate, v
 	if err != nil {
 		return nil, err
 	}
-	cacheKey := subjectRDNSequence.String() + "_" + clientCertificate.SerialNumber.String()
+	issuer, err := asn1parser.ParseIssuerRDNSequence(clientCertificate)
+	if err != nil {
+		return nil, err
+	}
+	// a certificate is identified by issuer and serial, the subject is added for readability
+	cacheKey := issuer.String() + "_" + subjectRDNSequence.String() + "_" + clientCertificate.SerialNumber.String()
 	cache, err := c.tryGetResponseFromCache(cacheKey)
 	if err == nil {
 		return cache, nil
@@ -45,27 +54,23 @@ func (c *OCSPRevocationChecker) IsRevoked(clientCertificate *x509.Certificate, v
 
 	chains := core.NewCertificateChains(verifiedChains, c.ocspConfig.TrustedResponderCerts)
 	//TODO Support AIA via clientCertificate.IssuingCertificateURL
-	issuer, err := asn1parser.ParseIssuerRDNSequence(clientCertificate)
-	if err != nil {
-		return nil, err
-	}
 	certCandidates, err := core.FindCertificateIssuerCandidates(issuer, &clientCertificate.Extensions, clientCertificate.PublicKeyAlgorithm, chains)
+	if err != nil {
+		// without an issuer no OCSP request can be built, so OCSP can't decide
+		c.logger.Warn("could not find issuer certificate for ocsp request", zap.String("certificate", clientCertificate.Subject.String()), zap.Error(err))
+		certCandidates = nil
+	}
 	ocspServerList := c.filterHTTPOCSPServers(clientCertificate.OCSPServer)
-	var output []byte = nil
 	for _, ocspServer := range ocspServerList {
 		for _, certCandidate := range certCandidates {
-			output, err = c.executeHttpRequest(ocspServer, clientCertificate, certCandidate.Certificate)
+			output, err := c.executeHttpRequest(ocspServer, clientCertificate, certCandidate.Certificate)
 			if err != nil {
 				c.logger.Debug("ocsp server revocation query failed", zap.String("ocsp_server", ocspServer), zap.Error(err))
 				continue
 			}
-
-			if output == nil {
-				continue
-			}
-			ocspResponse, err := c.parseOcspResponse(certCandidates, output, ocspServer)
+			ocspResponse, err := verifyResponse(output, clientCertificate, certCandidate.Certificate, c.ocspConfig.TrustedResponderCerts, c.currentTime())
 			if err != nil {
-				c.logger.Debug("failed to parse ocsp server response", zap.String("ocsp_server", ocspServer), zap.Error(err))
+				c.logger.Warn("rejected ocsp server response", zap.String("ocsp_server", ocspServer), zap.Error(err))
 				continue
 			}
 			if ocspResponse.Status != ocsp.Good && ocspResponse.Status != ocsp.Revoked {
@@ -96,29 +101,13 @@ func (c *OCSPRevocationChecker) IsRevoked(clientCertificate *x509.Certificate, v
 	return &core.RevocationStatus{}, nil
 }
 
+// calculateEvictionTime keeps a response in the cache until nextUpdate (plus the clock skew
+// tolerance), or for default_cache_duration if the response has no nextUpdate.
 func (c *OCSPRevocationChecker) calculateEvictionTime(response *ocsp.Response) time.Duration {
-	timeTillNextUpdate := response.NextUpdate.Sub(time.Now())
-	if timeTillNextUpdate > 0 {
-		return timeTillNextUpdate + maxClockSkew
-	} else {
+	if response.NextUpdate.IsZero() {
 		return c.ocspConfig.DefaultCacheDurationParsed
 	}
-}
-
-func (c *OCSPRevocationChecker) parseOcspResponse(certCandidates []*core.CertificateChainEntry, output []byte, ocspServer string) (*ocsp.Response, error) {
-	ocspResponse, err := ocsp.ParseResponse(output, nil)
-	if err == nil {
-		return ocspResponse, nil
-	}
-	for _, certCandidate := range certCandidates {
-		ocspResponse, err := ocsp.ParseResponse(output, certCandidate.Certificate)
-		if err != nil {
-			c.logger.Debug("failed to parse ocsp server response", zap.String("ocsp_server", ocspServer), zap.Error(err))
-			continue
-		}
-		return ocspResponse, nil
-	}
-	return nil, errors.New("unable to parse ocsp response with any certificate available")
+	return response.NextUpdate.Add(clockSkewTolerance).Sub(c.currentTime())
 }
 
 func (c *OCSPRevocationChecker) Provision(ocspConfig *config.OCSPConfigParsed, logger *zap.Logger) error {
@@ -188,10 +177,15 @@ func (c *OCSPRevocationChecker) tryGetResponseFromCache(cacheKey string) (*core.
 
 	// Let's retrieve the item from the cache.
 	res, err := c.cache.Value(cacheKey)
-	if err == nil {
-		response := res.Data().(core.RevocationStatus)
-		return &response, nil
-	} else {
+	if err != nil {
 		return nil, err
 	}
+	response := res.Data().(core.RevocationStatus)
+	if response.OcspResponse != nil {
+		if err := verifyFreshness(response.OcspResponse, c.currentTime()); err != nil {
+			_, _ = c.cache.Delete(cacheKey)
+			return nil, fmt.Errorf("cached ocsp response is no longer fresh: %w", err)
+		}
+	}
+	return &response, nil
 }
