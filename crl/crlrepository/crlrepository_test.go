@@ -49,7 +49,11 @@ func (t *TestingCRLReader) ReadCRL(crlProcessor crlreader.CRLProcessor, _ string
 	serialBigInt := new(big.Int)
 	serialBigInt.SetUint64(52314123)
 
-	err := crlProcessor.InsertRevokedCertificate(&crlreader.CRLEntry{
+	err := crlProcessor.StartUpdateCrl(&crlreader.CRLMetaInfo{Issuer: *issuer, ThisUpdate: time.Now()})
+	if err != nil {
+		return nil, err
+	}
+	err = crlProcessor.InsertRevokedCertificate(&crlreader.CRLEntry{
 		Issuer: issuer,
 		RevokedCertificate: &pkix.RevokedCertificate{
 			SerialNumber:   serialBigInt,
@@ -310,6 +314,7 @@ func TestIsRevokedStrictLoadedWithRevokedCert(t *testing.T) {
 
 	assert.NoError(t, err)
 	assert.True(t, revoked.Revoked)
+	assert.True(t, revoked.Determined)
 	assert.NotNil(t, revoked.CRLRevokedCertEntry)
 }
 
@@ -368,6 +373,7 @@ func TestIsRevokedStrictLoadedWithNonRevokedCert(t *testing.T) {
 
 	assert.NoError(t, err)
 	assert.False(t, revoked.Revoked)
+	assert.True(t, revoked.Determined, "a loaded CRL of the issuer gives a definite good answer")
 	assert.Nil(t, revoked.CRLRevokedCertEntry)
 }
 
