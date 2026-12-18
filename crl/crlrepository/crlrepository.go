@@ -59,6 +59,16 @@ func NewCRLRepository(logger *zap.Logger, crlConfig *config.CRLConfigParsed, sto
 	return nil, &repository
 }
 
+// locationIdentifier returns the identifier of the CRL at locations, or an error if none of
+// the locations is supported.
+func (R *Repository) locationIdentifier(locations *core.CRLLocations) (string, error) {
+	loader, err := R.crlLoaderFactory.CreatePreferredCrlLoader(locations, R.logger)
+	if err != nil {
+		return "", err
+	}
+	return loader.GetCRLLocationIdentifier()
+}
+
 // RegisterCRL adds an entry for the CRL at crlLocations if there is none yet, without loading it.
 // It returns the entry's identifier and whether the entry was added.
 func (R *Repository) RegisterCRL(crlLocations *core.CRLLocations, chains *core.CertificateChains) (string, bool, error) {
@@ -263,23 +273,19 @@ func (R *Repository) createTempFile() (string, error) {
 }
 
 func (R *Repository) IsRevoked(certificate *x509.Certificate, locations *core.CRLLocations) (*core.RevocationStatus, error) {
-	if locations != nil {
-		loader, err := R.crlLoaderFactory.CreatePreferredCrlLoader(locations, R.logger)
+	if locations != nil && R.crlConfig.CDPConfigParsed.CRLCDPStrict {
+		// In strict mode the CRL of the CDP must be loaded and fresh, otherwise abort. Without
+		// strict mode an unusable CDP (for example only ldap:// URLs, which are not supported)
+		// just means that this CRL can't decide; the other CRLs are still checked.
+		identifier, err := R.locationIdentifier(locations)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("CRL defined in CDP can not be loaded: %w", err)
 		}
-		identifier, err := loader.GetCRLLocationIdentifier()
-		if err != nil {
-			return nil, err
-		}
-		//In strict mode enforce CDP CRL is loaded and fresh otherwise abort
-		if R.crlConfig.CDPConfigParsed.CRLCDPStrict {
-			if err := R.checkEntryLoadedAndFresh(identifier); err != nil {
-				if errors.Is(err, errCRLNotLoaded) {
-					return nil, errors.New("CRL defined in CDP was not loaded")
-				}
-				return nil, fmt.Errorf("CRL defined in CDP is not fresh: %w", err)
+		if err := R.checkEntryLoadedAndFresh(identifier); err != nil {
+			if errors.Is(err, errCRLNotLoaded) {
+				return nil, errors.New("CRL defined in CDP was not loaded")
 			}
+			return nil, fmt.Errorf("CRL defined in CDP is not fresh: %w", err)
 		}
 	}
 	identifiers := R.getCurrentIdentifiers()
