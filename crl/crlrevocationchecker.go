@@ -98,9 +98,9 @@ func (c *CRLRevocationChecker) Provision(crlConfig *config.CRLConfigParsed, logg
 	if err != nil {
 		return err
 	}
-	pending := c.loadPredefinedCRLs(chains)
-	if len(pending) > 0 {
-		c.startPredefinedCRLRetry(pending, chains)
+	if len(c.predefinedCRLs) > 0 {
+		// load in the background, so that Caddy never waits for the network during startup
+		c.startPredefinedCRLLoading(chains)
 	}
 
 	logger.Info("Initializing CRL update ticker")
@@ -123,6 +123,9 @@ func (c *CRLRevocationChecker) registerPredefinedCRLs(locations []*core.CRLLocat
 // loadPredefinedCRLs loads or updates every predefined CRL once and returns the ones that are
 // still not loaded.
 func (c *CRLRevocationChecker) loadPredefinedCRLs(chains *core.CertificateChains) []predefinedCRL {
+	// serialize with the regular CRL updates
+	crlUpdateMutex.Lock()
+	defer crlUpdateMutex.Unlock()
 	var pending []predefinedCRL
 	for _, predefined := range c.predefinedCRLs {
 		c.logger.Info("loading crl from location " + predefined.description)
@@ -144,9 +147,10 @@ func (c *CRLRevocationChecker) loadPredefinedCRLs(chains *core.CertificateChains
 	return pending
 }
 
-// startPredefinedCRLRetry retries loading the pending predefined CRLs every
-// predefined_crl_retry_interval until all of them are loaded or the checker is cleaned up.
-func (c *CRLRevocationChecker) startPredefinedCRLRetry(pending []predefinedCRL, chains *core.CertificateChains) {
+// startPredefinedCRLLoading loads the predefined CRLs in the background. Those that fail are
+// retried every predefined_crl_retry_interval until all of them are loaded or the checker is
+// cleaned up.
+func (c *CRLRevocationChecker) startPredefinedCRLLoading(chains *core.CertificateChains) {
 	c.retryStop = make(chan struct{})
 	stop := c.retryStop
 	interval := c.crlConfig.PredefinedCRLRetryInterval
@@ -156,6 +160,7 @@ func (c *CRLRevocationChecker) startPredefinedCRLRetry(pending []predefinedCRL, 
 				log.Printf("[PANIC] predefined crl retry: %v\n%s", err, debug.Stack())
 			}
 		}()
+		pending := c.loadPredefinedCRLs(chains)
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 		for len(pending) > 0 {

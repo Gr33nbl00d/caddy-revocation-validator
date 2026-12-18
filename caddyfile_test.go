@@ -119,3 +119,19 @@ func TestCaddyfilePredefinedCRLOptions(t *testing.T) {
 	}`)
 	assert.ErrorContains(t, err, "predefined_crl_strict")
 }
+
+func TestCaddyfileTimeoutOptions(t *testing.T) {
+	validator, err := unmarshal(t, `revocation {
+		crl_config {
+			download_idle_timeout 90s
+			download_max_duration 15m
+		}
+		ocsp_config {
+			request_timeout 3s
+		}
+	}`)
+	require.NoError(t, err)
+	assert.Equal(t, "90s", validator.CRLConfig.DownloadIdleTimeout)
+	assert.Equal(t, "15m", validator.CRLConfig.DownloadMaxDuration)
+	assert.Equal(t, "3s", validator.OCSPConfig.RequestTimeout)
+}

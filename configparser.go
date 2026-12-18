@@ -8,6 +8,7 @@ import (
 	"encoding/pem"
 	"fmt"
 	"github.com/gr33nbl00d/caddy-revocation-validator/config"
+	"github.com/gr33nbl00d/caddy-revocation-validator/core/httpclient"
 	"go.uber.org/zap"
 	"os"
 	"time"
@@ -30,6 +31,7 @@ func ParseConfig(unmarshalledRevocationConfig *UnmarshalledRevocationConfig, log
 	var ocspConfigParsed *config.OCSPConfigParsed = &config.OCSPConfigParsed{
 		TrustedResponderCerts:      make([]*x509.Certificate, 0),
 		DefaultCacheDurationParsed: 0,
+		RequestTimeout:             httpclient.DefaultOCSPRequestTimeout,
 	}
 	if unmarshalledRevocationConfig.OCSPConfig != nil {
 		logger.Info("parsing ocsp config")
@@ -124,6 +126,14 @@ func parseCRLConfig(crlConfig *config.CRLConfig) (*config.CRLConfigParsed, error
 	if err != nil {
 		return nil, err
 	}
+	downloadIdleTimeout, err := parsePositiveDuration("download_idle_timeout", crlConfig.DownloadIdleTimeout, httpclient.DefaultDownloadIdleTimeout)
+	if err != nil {
+		return nil, err
+	}
+	downloadMaxDuration, err := parseNonNegativeDuration("download_max_duration", crlConfig.DownloadMaxDuration)
+	if err != nil {
+		return nil, err
+	}
 	predefinedCRLStrict := true
 	if crlConfig.PredefinedCRLStrict != nil {
 		predefinedCRLStrict = *crlConfig.PredefinedCRLStrict
@@ -140,6 +150,8 @@ func parseCRLConfig(crlConfig *config.CRLConfig) (*config.CRLConfigParsed, error
 		CRLFiles:                      crlConfig.CRLFiles,
 		PredefinedCRLStrict:           predefinedCRLStrict,
 		PredefinedCRLRetryInterval:    retryInterval,
+		DownloadIdleTimeout:           downloadIdleTimeout,
+		DownloadMaxDuration:           downloadMaxDuration,
 	}
 	return crlConfigParsed, nil
 }
@@ -225,10 +237,46 @@ func parseOCSPConfig(ocspConfig *config.OCSPConfig) (*config.OCSPConfigParsed, e
 	if err != nil {
 		return nil, err
 	}
+	requestTimeout, err := parsePositiveDuration("request_timeout", ocspConfig.RequestTimeout, httpclient.DefaultOCSPRequestTimeout)
 	if err != nil {
 		return nil, err
 	}
-	return &config.OCSPConfigParsed{trustedResponderCerts, defaultCacheDuration, ocspConfig.OCSPAIAStrict}, nil
+	return &config.OCSPConfigParsed{
+		TrustedResponderCerts:      trustedResponderCerts,
+		DefaultCacheDurationParsed: defaultCacheDuration,
+		OCSPAIAStrict:              ocspConfig.OCSPAIAStrict,
+		RequestTimeout:             requestTimeout,
+	}, nil
+}
+
+// parsePositiveDuration parses value as a duration that must be positive; empty means defaultValue.
+func parsePositiveDuration(name string, value string, defaultValue time.Duration) (time.Duration, error) {
+	if len(value) == 0 {
+		return defaultValue, nil
+	}
+	duration, err := time.ParseDuration(value)
+	if err != nil {
+		return 0, fmt.Errorf("%s not recognized: %w", name, err)
+	}
+	if duration <= 0 {
+		return 0, fmt.Errorf("%s must be positive: %s", name, value)
+	}
+	return duration, nil
+}
+
+// parseNonNegativeDuration parses value as a duration that must not be negative; empty means 0.
+func parseNonNegativeDuration(name string, value string) (time.Duration, error) {
+	if len(value) == 0 {
+		return 0, nil
+	}
+	duration, err := time.ParseDuration(value)
+	if err != nil {
+		return 0, fmt.Errorf("%s not recognized: %w", name, err)
+	}
+	if duration < 0 {
+		return 0, fmt.Errorf("%s must not be negative: %s", name, value)
+	}
+	return duration, nil
 }
 
 func parseTrustedOcspResponderCerts(ocspConfig *config.OCSPConfig) ([]*x509.Certificate, error) {

@@ -95,6 +95,14 @@ type CRLConfig struct {
 	// Valid time units are “ns”, “us” (or “µs”), “ms”, “s”, “m”, “h”
 	// See: https://github.com/Gr33nbl00d/caddy-revocation-validator#predefined_crl_retry_interval
 	PredefinedCRLRetryInterval string `json:"predefined_crl_retry_interval,omitempty"`
+	// DownloadIdleTimeout Aborts a CRL download when nothing happened for this time: while connecting, while waiting
+	// for the response or between two received chunks of data (Optional) (Default: 60s)
+	// A download that keeps receiving data is not aborted, however long it takes.
+	// See: https://github.com/Gr33nbl00d/caddy-revocation-validator#download_idle_timeout
+	DownloadIdleTimeout string `json:"download_idle_timeout,omitempty"`
+	// DownloadMaxDuration Aborts a CRL download that takes longer than this in total (Optional) (Default: 0 = no limit)
+	// See: https://github.com/Gr33nbl00d/caddy-revocation-validator#download_max_duration
+	DownloadMaxDuration string `json:"download_max_duration,omitempty"`
 }
 
 type CRLConfigParsed struct {
@@ -108,6 +116,8 @@ type CRLConfigParsed struct {
 	CRLFiles                      []string
 	PredefinedCRLStrict           bool
 	PredefinedCRLRetryInterval    time.Duration
+	DownloadIdleTimeout           time.Duration
+	DownloadMaxDuration           time.Duration
 }
 
 type OCSPConfig struct {
@@ -125,10 +135,16 @@ type OCSPConfig struct {
 	// one OCSP server defined can be contacted to check for revocation. Or a valid response of one of the OCSP server is inside the cache
 	// If no OCSP server can be contacted and no cached response is present or the validation of the OCSP response signature failed connection is denied.
 	OCSPAIAStrict bool `json:"ocsp_aia_strict,omitempty"`
+	// RequestTimeout The maximum time one OCSP request may take in total, including connecting and reading the
+	// response (Optional) (Default: 10s)
+	// OCSP requests run inside the TLS handshake. When the time is up the next OCSP server is tried.
+	// See: https://github.com/Gr33nbl00d/caddy-revocation-validator#request_timeout
+	RequestTimeout string `json:"request_timeout,omitempty"`
 }
 
 type OCSPConfigParsed struct {
 	TrustedResponderCerts      []*x509.Certificate
 	DefaultCacheDurationParsed time.Duration
 	OCSPAIAStrict              bool
+	RequestTimeout             time.Duration
 }
