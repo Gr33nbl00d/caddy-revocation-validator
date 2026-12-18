@@ -7,10 +7,13 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
+	"github.com/gr33nbl00d/caddy-revocation-validator/core/asn1parser"
 	"github.com/gr33nbl00d/caddy-revocation-validator/crl/crlreader/extensionsupport"
 	"math/big"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/assert"
 )
 
 func TestFindCertificateIssuerCandidatesByIssuerAndAlgorithm(t *testing.T) {
@@ -551,4 +554,90 @@ func TestNewCertificateChainsFromEntry(t *testing.T) {
 		t.Errorf("Expected 1 certificate chain entry, but got %d", len(chains.CertificateChainList[0].CertificateChainEntryList))
 	}
 
+}
+
+func TestNewIssuerCertificateChainsLeavesOutClientCertificate(t *testing.T) {
+	leaf, _, err := generateSelfSignedCertificate("client")
+	if err != nil {
+		t.Fatal(err)
+	}
+	intermediate, _, err := generateSelfSignedCertificate("intermediate")
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, _, err := generateSelfSignedCertificate("root")
+	if err != nil {
+		t.Fatal(err)
+	}
+	trusted, _, err := generateSelfSignedCertificate("trusted")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	chains := NewIssuerCertificateChains([][]*x509.Certificate{{leaf, intermediate, root}, {leaf}}, []*x509.Certificate{trusted})
+
+	var names []string
+	for _, chain := range chains.CertificateChainList {
+		for _, entry := range chain.CertificateChainEntryList {
+			names = append(names, entry.Certificate.Subject.CommonName)
+		}
+	}
+	assert.Equal(t, []string{"intermediate", "root", "trusted"}, names)
+}
+
+func TestFindCertificateIssuerCandidatesRequiresMatchingSubject(t *testing.T) {
+	issuer, err := generateCertificateWithKeyID("issuer", []byte{1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := generateCertificateWithKeyID("other", []byte{2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	issuerName, err := asn1parser.ParseSubjectRDNSequence(issuer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chains := NewCertificateChains([][]*x509.Certificate{{issuer, other}}, nil)
+
+	// key identifier of "other", but the name of "issuer"
+	akiValue, err := asn1.Marshal(extensionsupport.AuthorityKeyIdentifier{KeyIdentifier: other.SubjectKeyId})
+	if err != nil {
+		t.Fatal(err)
+	}
+	extensions := []pkix.Extension{{Id: oidMap[extensionsupport.OidCertExtAuthorityKeyId], Value: akiValue}}
+	candidates, err := FindCertificateIssuerCandidates(issuerName, &extensions, x509.ECDSA, chains)
+	assert.NoError(t, err)
+	assert.Empty(t, candidates)
+
+	// key identifier and name of "issuer"
+	akiValue, err = asn1.Marshal(extensionsupport.AuthorityKeyIdentifier{KeyIdentifier: issuer.SubjectKeyId})
+	if err != nil {
+		t.Fatal(err)
+	}
+	extensions = []pkix.Extension{{Id: oidMap[extensionsupport.OidCertExtAuthorityKeyId], Value: akiValue}}
+	candidates, err = FindCertificateIssuerCandidates(issuerName, &extensions, x509.ECDSA, chains)
+	assert.NoError(t, err)
+	if assert.Len(t, candidates, 1) {
+		assert.Equal(t, "issuer", candidates[0].Certificate.Subject.CommonName)
+	}
+}
+
+func generateCertificateWithKeyID(commonName string, keyID []byte) (*x509.Certificate, error) {
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return nil, err
+	}
+	template := x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: commonName},
+		SubjectKeyId: keyID,
+		NotBefore:    time.Now(),
+		NotAfter:     time.Now().Add(time.Hour),
+	}
+	der, err := x509.CreateCertificate(rand.Reader, &template, &template, &priv.PublicKey, priv)
+	if err != nil {
+		return nil, err
+	}
+	return x509.ParseCertificate(der)
 }

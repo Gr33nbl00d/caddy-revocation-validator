@@ -115,7 +115,7 @@ func (R *Repository) tryUpdateSignatureCertFromChain(entry *Entry, chains *core.
 	//check if no other thread updated the signature in meantime
 	if entry.LastUpdateSignatureVerifyFailed == true {
 		if R.crlConfig.SignatureValidationModeParsed != config.SignatureValidationModeNone {
-			signature, err := verifyCRLSignature(entry.LastUpdateSignature, chains)
+			signature, err := R.verifyCRLSignature(entry.LastUpdateSignature, chains)
 			if err != nil {
 				R.logger.Warn("unable to find updated crl signature cert", zap.Error(err))
 				return
@@ -147,7 +147,7 @@ func (R *Repository) loadCRL(entry *Entry, chains *core.CertificateChains) (err 
 		return err
 	}
 	if R.crlConfig.SignatureValidationModeParsed != config.SignatureValidationModeNone {
-		signatureCert, err := verifyCRLSignature(result, chains)
+		signatureCert, err := R.verifyCRLSignature(result, chains)
 		if err != nil {
 			R.logger.Warn("could not validate signature of crl", zap.String("crl", entry.CRLLoader.GetDescription()))
 			if R.crlConfig.SignatureValidationModeParsed == config.SignatureValidationModeVerify {
@@ -357,7 +357,7 @@ func (R *Repository) updateCrlEntry(entry *Entry, newChains *core.CertificateCha
 	}
 	if R.crlConfig.SignatureValidationModeParsed != config.SignatureValidationModeNone {
 		R.logger.Info("verify crl signature of crl " + entry.CRLLoader.GetDescription())
-		signatureCert, err := verifyCRLSignature(result, chains)
+		signatureCert, err := R.verifyCRLSignature(result, chains)
 		if err != nil {
 			R.setLastSignatureVerifyFailed(entry, result)
 			R.logger.Warn("could not validate signature of crl", zap.String("crl", entry.CRLLoader.GetDescription()))
@@ -437,7 +437,13 @@ func (R *Repository) getStoredCertAsChain(oldStore crlstore.CRLStore) (*core.Cer
 	return chains, nil
 }
 
-func verifyCRLSignature(result *crlreader.CRLReadResult, chains *core.CertificateChains) (*core.CertificateChainEntry, error) {
+// verifyCRLSignature finds the certificate that signed the CRL among chains.
+//
+// Candidates must have the CRL issuer as subject (see core.FindCertificateIssuerCandidates).
+// Callers pass issuer chains without the client certificate (core.NewIssuerCertificateChains),
+// configured trusted signature certificates, or the stored signer of an earlier version.
+// A missing cRLSign key usage is only logged, because some CAs sign CRLs without it.
+func (R *Repository) verifyCRLSignature(result *crlreader.CRLReadResult, chains *core.CertificateChains) (*core.CertificateChainEntry, error) {
 	certCandidates, err := core.FindCertificateIssuerCandidates(result.Issuer, result.CRLExtensions, result.HashAndVerifyStrategy.VerifyStrategy.GetAlgorithmID(), chains)
 	if err != nil {
 		return nil, err
@@ -459,6 +465,11 @@ func verifyCRLSignature(result *crlreader.CRLReadResult, chains *core.Certificat
 	}
 	if crlVerified == false {
 		return nil, errors.New("can not verify CRL signature with given issuer certificates")
+	}
+	signer := signatureCert.Certificate
+	if signer.KeyUsage != 0 && signer.KeyUsage&x509.KeyUsageCRLSign == 0 {
+		R.logger.Warn("crl signer certificate has a key usage without crlSign, the crl is accepted anyway",
+			zap.String("signer", signer.Subject.String()))
 	}
 	return signatureCert, nil
 }
