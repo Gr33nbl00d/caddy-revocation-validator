@@ -2,6 +2,7 @@ package crlrepository
 
 import (
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"errors"
 	"fmt"
 	"github.com/gr33nbl00d/caddy-revocation-validator/config"
@@ -12,6 +13,7 @@ import (
 	"github.com/gr33nbl00d/caddy-revocation-validator/crl/crlreader"
 	"github.com/gr33nbl00d/caddy-revocation-validator/crl/crlstore"
 	"go.uber.org/zap"
+	"math/big"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -210,38 +212,56 @@ func (R *Repository) IsRevoked(certificate *x509.Certificate, locations *core.CR
 		}
 	}
 	identifiers := R.getCurrentIdentifiers()
-	for _, identifier := range identifiers {
-		status, err := R.checkCrl(certificate, identifier)
-		if err != nil {
-			return nil, err
-		}
-		if status.Revoked {
-			return status, nil
-		}
+	if len(identifiers) == 0 {
+		return &core.RevocationStatus{}, nil
 	}
-	return &core.RevocationStatus{}, nil
-}
-
-func (R *Repository) checkCrl(certificate *x509.Certificate, identifier string) (*core.RevocationStatus, error) {
 	issuerRDNSequence, err := asn1parser.ParseIssuerRDNSequence(certificate)
 	if err != nil {
 		return nil, err
 	}
-	repositoryEntry := R.getEntrySync(identifier)
-	if repositoryEntry != nil {
-		repositoryEntry.entryLock.RLock()
-		defer repositoryEntry.entryLock.RUnlock()
-		if repositoryEntry.Loaded {
-			status, err := repositoryEntry.CRLStore.GetCertRevocationStatus(issuerRDNSequence, certificate.SerialNumber)
-			if err != nil {
-				return nil, fmt.Errorf("could not get revocation status from repository: %v", err)
-			}
-			if status.Revoked {
-				return status, nil
-			}
+	// determined is true once at least one loaded CRL from the certificate's issuer was
+	// checked. Only then is "not revoked" a real answer and not just a missing CRL.
+	determined := false
+	for _, identifier := range identifiers {
+		status, covered, err := R.checkCrl(issuerRDNSequence, certificate.SerialNumber, identifier)
+		if err != nil {
+			return nil, err
 		}
+		if status.Revoked {
+			status.Determined = true
+			return status, nil
+		}
+		determined = determined || covered
 	}
-	return &core.RevocationStatus{}, nil
+	return &core.RevocationStatus{Determined: determined}, nil
+}
+
+// checkCrl looks up the certificate in one CRL. covered reports whether the CRL is loaded and
+// was issued by the certificate's issuer, so that a "not revoked" result can be trusted.
+func (R *Repository) checkCrl(issuer *pkix.RDNSequence, serial *big.Int, identifier string) (status *core.RevocationStatus, covered bool, err error) {
+	repositoryEntry := R.getEntrySync(identifier)
+	if repositoryEntry == nil {
+		return &core.RevocationStatus{}, false, nil
+	}
+	repositoryEntry.entryLock.RLock()
+	defer repositoryEntry.entryLock.RUnlock()
+	if !repositoryEntry.Loaded || repositoryEntry.CRLStore == nil {
+		return &core.RevocationStatus{}, false, nil
+	}
+	status, err = repositoryEntry.CRLStore.GetCertRevocationStatus(issuer, serial)
+	if err != nil {
+		return nil, false, fmt.Errorf("could not get revocation status from repository: %w", err)
+	}
+	if status.Revoked {
+		return status, true, nil
+	}
+	metaInfo, err := repositoryEntry.CRLStore.GetCRLMetaInfo()
+	if err != nil {
+		R.logger.Debug("crl has no meta info, it is not used to decide revocation status",
+			zap.String("crl", repositoryEntry.CRLLoader.GetDescription()), zap.Error(err))
+		return status, false, nil
+	}
+	return status, metaInfo.Issuer.String() == issuer.String(), nil
 }
 
 func (R *Repository) getCurrentIdentifiers() []string {

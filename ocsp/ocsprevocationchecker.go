@@ -68,16 +68,15 @@ func (c *OCSPRevocationChecker) IsRevoked(clientCertificate *x509.Certificate, v
 				c.logger.Debug("failed to parse ocsp server response", zap.String("ocsp_server", ocspServer), zap.Error(err))
 				continue
 			}
-			revocationStatus := core.RevocationStatus{
-				Revoked:      false,
-				OcspResponse: ocspResponse,
+			if ocspResponse.Status != ocsp.Good && ocspResponse.Status != ocsp.Revoked {
+				// "unknown" is not an answer, so try the next responder
+				c.logger.Debug("ocsp server does not know the certificate", zap.String("ocsp_server", ocspServer))
+				continue
 			}
-
-			if ocspResponse.Status == ocsp.Revoked {
-				revocationStatus = core.RevocationStatus{
-					Revoked:      true,
-					OcspResponse: ocspResponse,
-				}
+			revocationStatus := core.RevocationStatus{
+				Revoked:      ocspResponse.Status == ocsp.Revoked,
+				Determined:   true,
+				OcspResponse: ocspResponse,
 			}
 			evictionTime := c.calculateEvictionTime(ocspResponse)
 			if evictionTime > 0 {
@@ -86,15 +85,15 @@ func (c *OCSPRevocationChecker) IsRevoked(clientCertificate *x509.Certificate, v
 			return &revocationStatus, nil
 		}
 	}
-	if len(ocspServerList) > 0 && c.ocspConfig.OCSPAIAStrict {
-		return nil, fmt.Errorf("failed to check revocation status on all ocsp servers: %v", ocspServerList)
-	} else {
-		c.logger.Warn("failed to check revocation status on all ocsp servers", zap.Strings("ocsp_servers", ocspServerList))
-		return &core.RevocationStatus{
-			Revoked: false,
-		}, nil
+	if len(ocspServerList) == 0 {
+		// no OCSP responder in AIA: OCSP can't decide, strict mode does not apply
+		return &core.RevocationStatus{}, nil
 	}
-
+	if c.ocspConfig.OCSPAIAStrict {
+		return nil, fmt.Errorf("failed to check revocation status on all ocsp servers: %v", ocspServerList)
+	}
+	c.logger.Warn("failed to check revocation status on all ocsp servers", zap.Strings("ocsp_servers", ocspServerList))
+	return &core.RevocationStatus{}, nil
 }
 
 func (c *OCSPRevocationChecker) calculateEvictionTime(response *ocsp.Response) time.Duration {

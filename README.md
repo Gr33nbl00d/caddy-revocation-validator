@@ -176,6 +176,13 @@ Possible Values:
 >
 > Description: Disables revocation checking
 
+How the `prefer_*` modes decide:
+* The preferred method runs first. If it gives a definite answer, it decides and the other method is skipped.
+  OCSP gives a definite answer when a responder says "good" or "revoked". A CRL gives one when a loaded CRL from the certificate's issuer is available.
+* If the preferred method can't decide, the other method is tried. Examples: no OCSP server in AIA, the responder is unreachable or answers "unknown", or no CRL from the issuer is loaded.
+* Strict modes always fail. If `ocsp_aia_strict` or `crl_cdp_strict` is set and that method can't decide, the connection is denied, and there is no fallback to the other method.
+* If neither method can decide and no strict mode applies, the connection is allowed and a warning is logged.
+
 ## crl_config
 Certificate Revocation List Configuration (Optional)
 ### work_dir
@@ -260,6 +267,8 @@ In strict mode it is required that if a CDP is defined inside the certificate.
 The CRL needs to be downloaded from one of the CDP locations and needs to be checked to gain access
 If the CRL can not be downloaded, the validation of the crl signature failed (see signature_validation_mode),
 or the CRL is not downloaded yet (see crl_fetch_mode) connection is denied.
+The denial is final. In `prefer_crl` mode, OCSP is not tried as a fallback.
+This only applies when the CRL check runs. In `prefer_ocsp` mode, a definite OCSP answer skips the CRL check.
 
 ## ocsp_config
 Configures OCSP revocation checks
@@ -280,6 +289,8 @@ Configures if OCSP checking is mandatory to allow a connection if AIA is defined
 In strict mode it is required that if an OCSP server is defined inside AIA extension at least
 one OCSP server defined can be contacted to check for revocation. Or a valid response of one of the OCSP server is inside the cache 
 If no OCSP server can be contacted and no cached response is present or the validation of the OCSP response signature failed connection is denied.
+A response with status "unknown" does not count as a successful check.
+The denial is final. In `prefer_ocsp` mode, the CRL is not tried as a fallback.
 
 # Caddyfile Config
 Instead of the standard JSON config, this plugin can also be configured via [caddyfile](#example-caddyfile-config).
