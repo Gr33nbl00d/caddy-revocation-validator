@@ -77,6 +77,22 @@ func serverCertificate(t *testing.T, dir string) (string, string, *x509.Certific
 // startCaddy starts Caddy with an HTTPS server that requires client certificates of the test
 // CA and checks them with the revocation verifier configured by verifier.
 func startCaddy(t *testing.T, p *pki, verifier map[string]any) *server {
+	cfgJSON, port, serverCert := caddyConfig(t, p, verifier)
+	return runCaddy(t, cfgJSON, port, serverCert)
+}
+
+// loadCaddyError tries to start Caddy like startCaddy and returns the error of the failed start.
+func loadCaddyError(t *testing.T, p *pki, verifier map[string]any) error {
+	cfgJSON, _, _ := caddyConfig(t, p, verifier)
+	err := caddy.Load(cfgJSON, true)
+	if err == nil {
+		_ = caddy.Stop()
+	}
+	return err
+}
+
+// caddyConfig returns the JSON config used by startCaddy, the port and the server certificate.
+func caddyConfig(t *testing.T, p *pki, verifier map[string]any) ([]byte, int, *x509.Certificate) {
 	dir := t.TempDir()
 	certFile, keyFile, serverCert := serverCertificate(t, dir)
 	port := freePort(t)
@@ -114,7 +130,7 @@ func startCaddy(t *testing.T, p *pki, verifier map[string]any) *server {
 	}
 	cfgJSON, err := json.Marshal(cfg)
 	require.NoError(t, err)
-	return runCaddy(t, cfgJSON, port, serverCert)
+	return cfgJSON, port, serverCert
 }
 
 func runCaddy(t *testing.T, cfgJSON []byte, port int, serverCert *x509.Certificate) *server {

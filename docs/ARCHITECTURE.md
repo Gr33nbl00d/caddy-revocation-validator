@@ -228,6 +228,10 @@ Repository (crl/crlrepository)          map[locationID]*Entry, each Entry has it
   public key is tried against the digest.
 - `IsCA` and `cRLSign` are **not** required, so old CAs without basic constraints or key usage
   keep working. A signer with key usage but without `cRLSign` only causes a warning.
+- **Predefined CRLs** (`crl_urls`, `crl_files`) are loaded at startup without any client chain, so
+  their only candidates are `trusted_signature_certs_files`. With `verify`, `validateConfig`
+  therefore requires at least one trusted signature certificate
+  (`validatePredefinedCRLSignatures`). Otherwise Caddy refuses to start.
 - `verify`: if this fails, the CRL is rejected (load returns an error, and an update keeps the old
   data).
 - `verify_log`: logs a warning and keeps the CRL.
@@ -338,6 +342,7 @@ Fix each one in its own change, with tests.
 | 10 | Config | **Fixed** (branch `bugfixes`): `trusted_*_certs_files` accept DER and PEM, and every certificate of a PEM bundle is used. Before, only PEM worked, only the first certificate of a bundle was loaded, and a file starting with another PEM block (such as a key) failed. | `configparser.go` `parseCertsFromFile` |
 | 11 | Lifecycle | **Fixed** (branch `bugfixes`): closed CRL entries and released checkers are removed from their maps instead of being set to `nil`, and a checker is unregistered even if its cleanup fails. The update goroutine leak is fixed too. An update that is already running when `Cleanup` is called finishes in the background, by design, so a reload isn't blocked. | `RevocationCheckerRepository.go`, `crlrepository.go` |
 | 12 | Updates | **Fixed** (branch `bugfixes`): the update mutex and the time of the last update used to be package globals shared by all configurations, so one configuration's update could make another skip its own or wait for it. They now belong to each CRL checker. | `crl/crlrevocationchecker.go` |
+| 18 | Config | **Fixed** (branch `bugfixes`): `crl_urls`/`crl_files` with `signature_validation_mode verify` but without `trusted_signature_certs_files` could never be verified, because they're loaded at startup when no client chain is available. They never loaded, and with `predefined_crl_strict` every client was denied forever. `validateConfig` now rejects this combination with a clear message. Found by the integration test. | `revocation.go` `validatePredefinedCRLSignatures` |
 | 17 | CRL | **Fixed** (branch `bugfixes`): a client certificate whose CDP only has unsupported URLs (for example `ldap://`, as Microsoft AD CS issues by default) was denied even without `crl_cdp_strict`, because the lookup returned "no suitable crl loader found" as an error. Now such a CDP CRL just can't decide, and only strict mode denies. Found by `TestCDPWithOnlyUnsupportedSchemes`. | `crlrepository.IsRevoked` |
 | 13 | Storage | **Fixed** (branch `bugfixes`): directories of configurations that are no longer used are removed 5 minutes after startup and then daily (§6.6). Leftover temporary databases inside a configuration directory are removed at startup too. Before, the startup cleanup only looked directly in `work_dir` and never found them, although the log promised it. | `storagecleanup.go`, `crlstore.DeleteLeftoverTempEntries` |
 | 16 | CRL deadlock | **Fixed** (branch `bugfixes`): `AddCRL` held the entry's write lock while calling `tryUpdateSignatureCertFromChain`, which locks it again. After a CRL update failed signature verification (for example after a CA key rollover), the next handshake with that CDP hung forever, and so did every later lookup of that CRL. Now the flag is read under a short read lock, and the signer repair from §6.5 works (`crlsignerrollover_test.go`). | `crlrepository.AddCRL` |

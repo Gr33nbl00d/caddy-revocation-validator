@@ -124,3 +124,40 @@ func TestValidateConfigWorkDir(t *testing.T) {
 		assert.NoError(t, validateConfig(parsed), ok.Mode)
 	}
 }
+
+func TestValidateConfigPredefinedCRLsNeedTrustedSignatureCerts(t *testing.T) {
+	dir := t.TempDir()
+	certFile := filepath.Join("testdata", "testcert.der")
+	tests := []struct {
+		name  string
+		crl   config.CRLConfig
+		valid bool
+	}{
+		{"crl_files without trusted signer", config.CRLConfig{WorkDir: dir, CRLFiles: []string{"a.crl"}}, false},
+		{"crl_urls without trusted signer", config.CRLConfig{WorkDir: dir, CRLUrls: []string{"http://example/a.crl"}}, false},
+		{"explicit verify without trusted signer", config.CRLConfig{WorkDir: dir, CRLFiles: []string{"a.crl"}, SignatureValidationMode: "verify"}, false},
+		{"with trusted signer", config.CRLConfig{WorkDir: dir, CRLFiles: []string{"a.crl"}, TrustedSignatureCertsFiles: []string{certFile}}, true},
+		{"verify_log logs instead of rejecting", config.CRLConfig{WorkDir: dir, CRLFiles: []string{"a.crl"}, SignatureValidationMode: "verify_log"}, true},
+		{"none does not verify", config.CRLConfig{WorkDir: dir, CRLFiles: []string{"a.crl"}, SignatureValidationMode: "none"}, true},
+		{"only CDP CRLs use the client's chain", config.CRLConfig{WorkDir: dir}, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			crl := tt.crl
+			parsed, err := ParseConfig(&UnmarshalledRevocationConfig{Mode: "crl_only", CRLConfig: &crl}, zap.NewNop())
+			require.NoError(t, err)
+			err = validateConfig(parsed)
+			if tt.valid {
+				assert.NoError(t, err)
+			} else {
+				assert.ErrorContains(t, err, "need trusted_signature_certs_files")
+			}
+		})
+	}
+
+	// not checked when CRLs are not used
+	crl := config.CRLConfig{WorkDir: dir, CRLFiles: []string{"a.crl"}}
+	parsed, err := ParseConfig(&UnmarshalledRevocationConfig{Mode: "ocsp_only", CRLConfig: &crl}, zap.NewNop())
+	require.NoError(t, err)
+	assert.NoError(t, validateConfig(parsed))
+}

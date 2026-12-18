@@ -2,6 +2,7 @@ package integration
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -174,7 +175,7 @@ func TestPredefinedCRLNonStrict(t *testing.T) {
 	s := startCaddy(t, p, map[string]any{
 		"mode": "crl_only",
 		"crl_config": map[string]any{"work_dir": workDir(t), "storage_type": "memory",
-			"crl_urls": []string{p.crlURL()}, "predefined_crl_strict": false, "predefined_crl_retry_interval": "1h"},
+			"crl_urls": []string{p.crlURL()}, "predefined_crl_strict": false, "predefined_crl_retry_interval": "1h", "trusted_signature_certs_files": []string{p.caPEM}},
 	})
 
 	s.assertAccepted(good, "a predefined CRL that isn't loaded gives no answer instead of denying")
@@ -264,4 +265,19 @@ https://localhost:{port} {
 
 	s.eventuallyAccepted(good)
 	s.assertDenied(revoked)
+}
+
+func TestPredefinedCRLWithoutTrustedSignerIsAConfigError(t *testing.T) {
+	skipIfShort(t)
+	p := newPKI(t)
+	err := loadCaddyError(t, p, map[string]any{
+		"mode":       "crl_only",
+		"crl_config": map[string]any{"work_dir": workDir(t), "crl_files": []string{p.writeCRLFile("ca.crl")}},
+	})
+	if err == nil {
+		t.Fatal("Caddy must refuse a predefined CRL whose signature can never be verified")
+	}
+	if !strings.Contains(err.Error(), "need trusted_signature_certs_files") {
+		t.Errorf("the error must explain the problem, got: %v", err)
+	}
 }

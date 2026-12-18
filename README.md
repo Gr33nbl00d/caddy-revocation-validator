@@ -253,16 +253,18 @@ Supported Values:
 (Optional) A predefined list of http(s) urls pointing to CRLs. These lists will be checked for all client certificates.
 The predefined CRLs will be loaded on startup and updated cyclic.
 PEM and DER encoding are both supported
+With `signature_validation_mode verify` (the default) the CA certificate that signs these CRLs must be configured in `trusted_signature_certs_files`, otherwise Caddy refuses to start (see there).
 
 ### crl_files
 (Optional) A predefined list of files pointing to CRLs. These lists will be checked for all client certificates.
 The predefined CRLs will be loaded on startup
 PEM and DER encoding are both supported
+Like `crl_urls`, they need `trusted_signature_certs_files` with `signature_validation_mode verify`.
 
 ### trusted_signature_certs_files
 (Optional) A predefined list of files of CA certificates which are trusted for CRL signing.
-These certificates will be used to verify CRL signature if the CRL signature cert is not part of the client cert chain.
-If the signature cert is part of the client cert chain there is no need to configure a certificate here.
+* **Required for `crl_urls` and `crl_files`** with `signature_validation_mode verify` (the default): these CRLs are loaded at startup, before any client connects, so the CA certificate of a client's chain is not available to verify them. Without a certificate here Caddy refuses to start.
+* For CRLs from the CDP extension of client certificates it is optional: their signature is verified with the CA certificates of the client's chain. Configure a certificate here only if the CRL is signed by a certificate that is not part of that chain.
 PEM and DER encoding are both supported. A PEM file may contain several certificates (a bundle), and all of them are used. Other PEM blocks, such as keys, are ignored.
 
 A CRL signature is accepted from a CA certificate of the client's chain (never the client certificate itself) or from one of these certificates.

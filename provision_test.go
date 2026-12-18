@@ -116,7 +116,7 @@ func workDir(t *testing.T) string {
 func TestProvisionReturnsConfigErrors(t *testing.T) {
 	validator := &CertRevocationValidator{
 		Mode:      "crl_only",
-		CRLConfig: &config.CRLConfig{WorkDir: workDir(t), StorageType: "memory", CRLUrls: []string{"http://%zz/invalid"}},
+		CRLConfig: &config.CRLConfig{WorkDir: workDir(t), StorageType: "memory", SignatureValidationMode: "none", CRLUrls: []string{"http://%zz/invalid"}},
 	}
 
 	err := validator.Provision(caddy.Context{})
