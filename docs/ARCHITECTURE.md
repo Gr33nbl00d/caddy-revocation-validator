@@ -1,0 +1,340 @@
+# Architecture and functionality
+
+This is how the revocation validator works, written for agents and contributors. The
+[README](../README.md) covers user-facing configuration. This file describes **what the code
+actually does**, including where that differs from the README (see [Known issues](#known-issues)).
+
+---
+
+## 1. Where the plugin sits in Caddy
+
+```
+TLS handshake
+  └─ crypto/tls verifies the chain against client_authentication.trusted_ca_certs
+       └─ caddytls.ClientAuthentication.verifyConnection   (../caddy/modules/caddytls/connpolicy.go)
+            └─ for each verifier: VerifyClientCertificate(rawCerts, cs.VerifiedChains)
+                 └─ CertRevocationValidator.VerifyClientCertificate   (revocation.go)
+```
+
+- Module ID: `tls.client_auth.verifier.revocation`. In JSON it goes in
+  `client_authentication.verifiers[]` with `"verifier": "revocation"`. In the Caddyfile it's
+  `client_auth { verifier revocation { … } }`.
+- Caddy installs the callback as `tls.Config.VerifyConnection`, so it runs on **every connection,
+  resumed TLS sessions included**. The OCSP cache matters for throughput.
+- The plugin only sees `VerifiedChains`. These are populated only when the client-auth mode
+  verifies (`verify_if_given` or `require_and_verify`). With `request` or `require`, the chain list
+  is empty and **the plugin checks nothing**.
+- Returning an error aborts the handshake.
+
+## 2. Lifecycle
+
+| Phase | Code | What happens |
+|---|---|---|
+| Unmarshal | JSON tags in `config/config.go`, or `caddyfile.go` | Raw string config is filled in |
+| Provision | `revocation.go` → `ParseConfig` (`configparser.go`) | Strings become enums and durations, trusted cert files are loaded, defaults are applied, the **config hash** is computed |
+| Validate | `validateConfig` in `revocation.go` | If CRL checking is enabled, `crl_config.work_dir` must exist and be a directory |
+| Register | `RevocationCheckerRepositoryInstance.Provision` | Gets or creates a `RevocationChecker` for this config hash and increments its reference count. Errors are returned to Caddy, and the module remembers (`registered`) whether it holds a reference, so the `Cleanup` that Caddy calls after a failed `Provision` releases nothing it doesn't own |
+| Serve | `VerifyClientCertificate` | Looks up the checker by hash and runs the checks |
+| Cleanup | `Cleanup` → repository `Cleanup` | Decrements the reference count. At 0 it closes stores, stops the ticker and flushes the OCSP cache |
+
+### Config hash and reuse across reloads
+`calculateConfigHash` = SHA-256(mode ‖ SHA-256(json(crl_config)) ‖ SHA-256(json(ocsp_config))).
+
+Caddy provisions the new config before it cleans up the old one. Because of the reference count in
+`RevocationCheckerRepository`, a reload with an **identical** revocation config keeps the same
+checker: loaded CRLs, the ticker and leveldb handles survive and nothing is downloaded again. Any
+change to the config, even an unrelated field, gives a new hash and therefore a fresh checker and a
+new on-disk directory.
+
+## 3. Defaults and parsed config
+
+| Key | Default | Notes |
+|---|---|---|
+| `mode` | `prefer_ocsp` | `prefer_ocsp`, `prefer_crl`, `ocsp_only`, `crl_only`, `disabled` |
+| `crl_config.storage_type` | `disk` | `memory` → `MapStore`, `disk` → `LevelDbStore` |
+| `crl_config.update_interval` | `30m` | `time.ParseDuration` |
+| `crl_config.signature_validation_mode` | `verify` | `none`, `verify_log`, `verify` |
+| `crl_config.cdp_config.crl_fetch_mode` | `fetch_actively` | or `fetch_background` |
+| `crl_config.cdp_config.crl_cdp_strict` | `false` | |
+| `crl_config.predefined_crl_strict` | `true` | `*bool` in JSON so that "unset" can mean true. Note that the default differs from `crl_cdp_strict` |
+| `crl_config.predefined_crl_retry_interval` | `10s` | must be positive |
+| `crl_config.download_idle_timeout` | `60s` | inactivity timeout, must be positive |
+| `crl_config.download_max_duration` | `0` (off) | total cap per download attempt, must not be negative |
+| `ocsp_config.request_timeout` | `10s` | total timeout per OCSP request, must be positive |
+| `ocsp_config.default_cache_duration` | `0` (no cache unless the response has a `NextUpdate`) | |
+| `ocsp_config.ocsp_aia_strict` | `false` | |
+
+The mode decides which methods run and in what order (`RevocationChecker.methodsInOrder`):
+
+| mode | order |
+|---|---|
+| `prefer_ocsp` | OCSP, then CRL as fallback |
+| `prefer_crl` | CRL, then OCSP as fallback |
+| `ocsp_only` | OCSP |
+| `crl_only` | CRL |
+| `disabled` | none |
+
+The CRL checker is only provisioned when the mode uses CRLs (`IsCRLCheckingEnabled`).
+
+## 4. Verification flow
+
+Each method (`revocationMethod` interface in `revocation_checker.go`) returns one of four results.
+`core.RevocationStatus` carries the first three:
+
+| Result | Meaning | Effect |
+|---|---|---|
+| **revoked** | `Revoked` | deny |
+| **good** | `Determined && !Revoked` | allow, skip the remaining methods |
+| **undetermined** | `!Determined` (the zero value) | try the next method |
+| **error** | strict mode couldn't decide, or an internal error | deny, **no fallback** |
+
+```mermaid
+flowchart TD
+    A[VerifyClientCertificate] --> B{VerifiedChains empty?}
+    B -- yes --> OK[allow]
+    B -- no --> C[leaf = VerifiedChains 0 0]
+    C --> M[next method in mode order]
+    M --> R[IsRevoked]
+    R -- error --> DENY[deny handshake]
+    R -- revoked --> DENY
+    R -- good --> OK
+    R -- undetermined --> N{more methods?}
+    N -- yes --> M
+    N -- no --> W[allow and log warning]
+```
+
+Only the **leaf** of the **first** verified chain is checked. Intermediates are not checked for
+revocation.
+
+A strict flag only applies when its method runs. With `prefer_ocsp` and a "good" OCSP answer, the
+CRL is never consulted, so `crl_cdp_strict` doesn't apply to that handshake, and CDP CRLs are not
+registered or downloaded by it.
+
+## 5. OCSP (`ocsp/ocsprevocationchecker.go`)
+
+1. **Cache lookup**: `cache2go` table `"ocsp_client"`, key = `issuerDN_subjectDN_serial`. A hit
+   returns the cached `RevocationStatus`, unless its response is no longer fresh (see step 5). A
+   stale entry is deleted and counts as a miss.
+2. **Issuer candidates**: `core.NewCertificateChains(verifiedChains, trusted_responder_certs)`, then
+   `core.FindCertificateIssuerCandidates` (see §7). If the lookup fails, it logs a warning and the
+   result is undetermined.
+3. **Responders**: `clientCertificate.OCSPServer` (AIA), filtered to `http*` URLs. Configured
+   responder URLs are not supported.
+4. For each responder × issuer candidate, it builds the request (`ocsp.CreateRequest`, SHA-1 CertID),
+   sends an HTTP **POST** with `application/ocsp-request`, and reads the body. The client
+   (`core/httpclient.NewOCSPClient`) has a **total timeout per request** (`request_timeout`,
+   default 10s), because the request runs inside the TLS handshake and responses are small. Only
+   status 200 is accepted, and bodies over 1 MB are rejected. A timeout counts as a failed
+   responder, and the next one is tried.
+5. **Validate** (`verifyResponse` in `ocsp/responseverifier.go`, RFC 6960 §3.2). A response is used
+   only if **all** of these hold. Otherwise it's rejected with a warning and the next
+   responder/candidate is tried:
+   - It has an entry for the client cert's **serial** (`ParseResponseForCert`).
+   - The entry's **CertID names the issuer**: issuer name hash and key hash match the candidate.
+     The library doesn't expose these, so `verifyCertID` reads them from the ASN.1.
+   - It is **signed by an authorized responder** (`verifyResponseSigner`), which is one of:
+     - the issuer itself, with or without its cert embedded,
+     - a **delegated responder**: an embedded cert issued by the issuer, with EKU
+       `id-kp-OCSPSigning`, valid now,
+     - a cert from `trusted_responder_certs` signing directly, or a delegated responder issued by one.
+   - It is **fresh**: `thisUpdate ≤ now + 5 min` and, if present, `nextUpdate ≥ now − 5 min`
+     (`clockSkewTolerance`).
+6. `Good` → good, `Revoked` → revoked (both determined). `Unknown` is not an answer: the checker
+   tries the next responder, and the response is not cached.
+7. **Cache time**: if `NextUpdate` is set, the entry lives until `NextUpdate + 5 min`. Otherwise it
+   uses `default_cache_duration`, and `0` means don't cache.
+8. If every responder fails or answers "unknown": with `ocsp_aia_strict` → error (deny). Otherwise
+   it logs a warning and returns **undetermined**. A cert without an HTTP OCSP responder in AIA is
+   undetermined, even in strict mode.
+
+## 6. CRL subsystem
+
+### 6.1 Components
+
+```
+CRLRevocationChecker (crl/crlrevocationchecker.go)
+ ├─ Provision: create Repository, delete stale temp files, load crl_urls + crl_files, start ticker
+ ├─ IsRevoked: register CDP CRL (if present) → Repository.IsRevoked
+ └─ update ticker → Repository.UpdateCRLs()
+Repository (crl/crlrepository)          map[locationID]*Entry, each Entry has its own RWMutex
+ ├─ CRLLoader   (crl/crlloader)         URLLoader | FileLoader | MultiSchemesCRLLoader(CDP URLs)
+ ├─ CRLReader   (crl/crlreader)         StreamingCRLFileReader → CRLProcessor callbacks
+ └─ CRLStore    (crl/crlstore)          MapStore | LevelDbStore
+```
+
+### 6.2 CRL sources and location identifiers
+- `crl_urls` → `URLLoader`, `crl_files` → `FileLoader` ("predefined CRLs"). During **Provision**
+  they're registered with `Repository.RegisterCRL`, which stores their locations right away. They're
+  then loaded once, independent of `crl_fetch_mode`, which is a CDP setting. Afterwards:
+  - **Registration errors** (invalid URL, a store that can't be created) fail provisioning, so
+    Caddy refuses the config. Everything opened so far is closed again (`RevocationChecker.Provision`
+    calls `Cleanup`), so a retry can reopen the leveldb stores.
+  - **Loading** happens entirely in the background (`startPredefinedCRLLoading`): the first attempt
+    runs right after `Provision` returns, so Caddy never waits for the network. **Load errors**
+    (server unreachable, file missing) never fail provisioning, so Caddy also starts while the
+    network is still coming up after a reboot. A warning is logged, and the same goroutine retries
+    every `predefined_crl_retry_interval` (default 10s) until all of them are loaded. It is serialized with the regular updates through
+    `crlUpdateMutex`. Downloads go through `loadCRLDetached`, which doesn't hold the entry lock while
+    downloading, so a slow server never blocks handshakes.
+  - With `predefined_crl_strict` (**default true**), `CRLRevocationChecker.IsRevoked` returns an
+    error (deny) while any predefined CRL is not loaded or not fresh. With `false`, such a CRL is
+    simply undetermined. Like all strict flags it only applies when the CRL check runs.
+- The certificate's **CDP** (`CRLDistributionPoints`) → `MultiSchemesCRLLoader` over all `http*`
+  CDP URLs (LDAP is skipped with a warning). It remembers the last loader that worked and falls
+  back to the others.
+- The **location identifier** is SHA-256 of the normalized URL or path. For CDP it's SHA-256 of the
+  concatenated child identifiers. It's the map key and the leveldb directory name.
+- Loaders retry 5 times, 500 ms apart (`CRLLoaderRetryCount` and `CRLLoaderRetryDelay`), and write
+  to a temp file `work_dir/crl_*_tmp`.
+- **HTTP downloads** go through `core/httpclient.Downloader` (the factory passes it to every
+  `URLLoader`). It uses an **inactivity timeout** (`download_idle_timeout`, default 60s): connecting,
+  the TLS handshake, waiting for the response headers and every pause between two received chunks
+  may each take at most that long. A download that keeps receiving data isn't aborted, however
+  long it takes. `download_max_duration` (default 0 = off) optionally caps the whole download, for
+  servers that drip data. Only status 200 is accepted.
+
+### 6.3 Fetch modes for CDP CRLs (`Repository.AddCRL`)
+- `fetch_actively`: on the first handshake that sees an unknown CDP, the CRL is downloaded and
+  parsed **inside the handshake** while holding the entry's write lock. Concurrent handshakes with
+  the same CDP wait for it.
+- `fetch_background`: an empty entry is registered, and `go updateCRLs(true)` loads it. Until that
+  finishes the entry is not `Loaded`, so it isn't used in lookups.
+- If `AddCRL` fails (no HTTP CDP, download error, or a bad signature in `verify` mode), it logs a
+  warning and the handshake continues. Only `crl_cdp_strict` turns this into a deny (next point).
+- `crl_cdp_strict`: if the cert has a CDP and that CDP's entry is not `Loaded` → error (deny).
+
+### 6.4 Streaming reader (`crl/crlreader/streamingcrlfilereader.go`)
+- Detects PEM or DER (`hashingcrlreaderfactory.go`, `core/pemreader`) and reads ASN.1 tag by tag
+  without loading the file into memory.
+- Finds the outer `signatureAlgorithm` first, picks the hash and verify strategies
+  (`core/signatureverify`, supports RSA PKCS#1 v1.5 and ECDSA with SHA-1/224/256/384/512), then
+  **hashes the `tbsCertList` bytes while parsing it**.
+- For each revoked entry it calls `CRLProcessor.InsertRevokedCertificate`. The store key is
+  `issuerDN + "_" + serial`. Per-entry certificate-issuer extensions (indirect CRLs) are not
+  supported.
+- CRL v1 and v2. Optional `nextUpdate`, `revokedCertificates` and `crlExtensions` are handled.
+  CRL Number is recorded. Unknown **critical** CRL extensions cause the CRL to be rejected
+  (`extensionsupport.CheckForCriticalUnhandledCRLExtensions`; only AKI and CRL Number count as
+  handled).
+- Returns a `CRLReadResult` (issuer, extensions, computed digest, signature) that is used for
+  signature verification afterwards.
+
+### 6.5 Signature verification (`verifyCRLSignature` in `crlrepository.go`)
+- Candidate signers come from `core.NewIssuerCertificateChains`: the client's verified chains
+  **without the client certificate itself** (position 0), plus `trusted_signature_certs_files`.
+  Every other chain certificate is a proven issuer, because chain verification checked that it
+  signed the certificate below it. Its subject must equal the CRL issuer (§7). Each candidate's
+  public key is tried against the digest.
+- `IsCA` and `cRLSign` are **not** required, so old CAs without basic constraints or key usage
+  keep working. A signer with key usage but without `cRLSign` only causes a warning.
+- `verify`: if this fails, the CRL is rejected (load returns an error, and an update keeps the old
+  data).
+- `verify_log`: logs a warning and keeps the CRL.
+- `none`: skips verification.
+- The signer that worked is saved in the store (`#CRL_SIG_CERT#`) and reused as the trust anchor
+  for later periodic updates, which have no client chain.
+- If an update fails verification, the entry is marked `LastUpdateSignatureVerifyFailed`. On a later
+  handshake, `tryUpdateSignatureCertFromChain` tries again with that client's chain. This handles
+  signer key rollover.
+
+### 6.6 Storage (`crl/crlstore`)
+| | `MapStore` (memory) | `LevelDbStore` (disk) |
+|---|---|---|
+| Key for an entry | `issuerDN_serial` string | FNV-1a 64-bit hash of `issuerDN_serial` |
+| Value | ASN.1-serialized `pkix.RevokedCertificate` | same |
+| Metadata keys | `#META#`, `#META#_EXT`, `#CRL_SIG_CERT#`, `#CRL_LOCATIONS#` | same |
+| Location | process memory | `work_dir/<configHash>/<locationID>/` |
+| Survives restart | no | yes: a non-empty store is marked `Loaded` immediately |
+| Memory | about 500 MB per 1M entries (README) | roughly constant |
+
+An **update** always builds a new temporary store (leveldb: a `crl_<uuid>_tmp` dir), fills it, and
+then calls `oldStore.Update(newStore)`. For leveldb this closes both DBs, renames old → temp, renames
+new → final and reopens it. Every step retries for Windows. If it fails, the temp store is deleted.
+`DeleteTempFilesIfExist` removes leftover `crl_*_tmp` entries in `work_dir` at startup.
+
+### 6.7 Updates
+- `initCRLUpdateTicker`: runs one update right away, then one per `update_interval`.
+- `updateCRLs` holds a **package-global** mutex. Non-forced runs are skipped if the last update
+  finished less than `interval/2` ago, which avoids a burst of updates after config reloads.
+- `Repository.UpdateCRLs` re-fetches every known entry. Entries that aren't loaded get a first load.
+- **Rollback protection** (`checkNotOlderThanCurrent`): an update whose `thisUpdate` is older than
+  the CRL in use is rejected, and the current CRL is kept, so the CRL in use never goes back to
+  an older version.
+- Loading or updating to a CRL that is already expired logs a warning (`warnIfNotFresh`).
+
+### 6.8 Lookup (`Repository.IsRevoked`)
+It checks the certificate's issuerDN + serial against **every loaded CRL in the repository**, not
+just the one from its CDP. The first hit means revoked. Entries that are not `Loaded` are skipped.
+
+The result is **determined** (a trustworthy "good") only if at least one loaded CRL has the same
+issuer DN as the certificate **and is fresh**. The issuer and dates come from the CRL meta info
+(`#META#`). Otherwise the result is **undetermined**, for example with no CRL, only CRLs from
+other issuers, a CDP CRL that is still loading, or an expired CRL. A failed CDP download in
+non-strict mode also ends up undetermined unless another CRL from the same issuer is loaded.
+
+**Freshness** (`checkCRLFreshness`, RFC 5280 §5.1.2.5): `thisUpdate ≤ now + 5 min` and, if present,
+`nextUpdate ≥ now − 5 min` (`crlClockSkewTolerance`, fixed, the same tolerance as OCSP). A CRL
+without `nextUpdate` counts as fresh. An expired CRL is still used for **revoked** entries,
+because a revocation stays valid. It's not used to confirm "not revoked". With `crl_cdp_strict`,
+an expired CDP CRL denies the connection (`CRL defined in CDP is not fresh`).
+
+## 7. Issuer-candidate lookup (`core/certificatechains.go`)
+`FindCertificateIssuerCandidates` (used by OCSP and CRL) follows RFC 5280 §5.2.1:
+1. If an **Authority Key Identifier** with issuer + serial is present → match the candidate's
+   serial and issuer DN.
+2. Else if AKI `keyIdentifier` is present → match the candidate's **Subject Key Identifier**.
+3. Else (no AKI) → match the subject DN to the issuer DN **and** the public-key algorithm.
+
+In cases 1 and 2 the candidate's **subject DN must also equal the issuer DN**
+(`filterCandidatesBySubject`). Otherwise a CRL could name one issuer and point its key identifier
+at any other certificate.
+
+The candidate pool is built by the caller. OCSP uses `NewCertificateChains` (every cert in the
+verified chains plus the trusted responders). CRL uses `NewIssuerCertificateChains`, which leaves
+out the client certificate. Configured trusted certs are added as single-cert chains.
+
+## 8. Concurrency model
+- `RevocationCheckerRepository` (global): RWMutex around map[configHash]entry.
+- `crlrepository.Repository`: RWMutex around the entry map, plus one RWMutex per `Entry`. Lookups
+  take a read lock. Load, update swap and signature-cert refresh take the write lock.
+- The update mutex and the "last finished" time are **package globals in `crl`**, shared by all
+  checkers.
+- The OCSP cache is a **process-global** named `cache2go` table.
+
+## 9. Known issues
+
+These are real behaviors of the current code. Agents must not assume the README is accurate here.
+Fix each one in its own change, with tests.
+
+| # | Area | Issue | Where |
+|---|---|---|---|
+| 1 | Caddyfile | **Fixed** (branch `bugfixes`): `ocsp_aia_strict` is parsed as a boolean. It used to be set to `false` whatever value was given, and invalid values are now rejected. | `caddyfile.go` `parseCaddyfileOCSPConfig` |
+| 2 | Caddyfile | **Fixed** (branch `bugfixes`): unknown keys inside `cdp_config` used to be silently ignored, so a typo like `crl_cdp_strickt true` left strict mode off without any message. They're now rejected like in the other blocks. | `caddyfile.go` `parseCaddyfileCRLCDPConfig` |
+| 3 | Mode | **Fixed** (branch `bugfixes`): the `prefer_*` modes now run the preferred method first and fall back only when it is undetermined. Strict modes deny without fallback. See §4. | `revocation_checker.go` |
+| 4 | OCSP security | **Fixed** (branch `bugfixes`): responses are only used after the serial, CertID issuer, authorized signer and freshness checks. See §5 step 5. | `ocsp/responseverifier.go` |
+| 5 | OCSP | **Fixed** (branch `bugfixes`): a failed issuer lookup is logged and gives an undetermined result. | `ocsp.IsRevoked` |
+| 6 | OCSP | The cache is process-global. Different configs share entries (the key now includes the issuer), and the `Cleanup` of one config flushes the cache for all of them. | `ocsp` |
+| 7 | Network | **Fixed** (branch `bugfixes`): CRL downloads use an inactivity timeout (`download_idle_timeout`, 60s) with an optional total cap (`download_max_duration`, off by default). OCSP requests use a total timeout (`request_timeout`, 10s). Non-200 responses are rejected, and so are OCSP bodies over 1 MB. Predefined CRLs load in the background, so a hanging server can't delay Caddy's start. | `core/httpclient` |
+| 8 | Provision | **Fixed** (branch `bugfixes`): provisioning errors reach Caddy, a predefined CRL that can't be loaded is retried instead of breaking all handshakes (`predefined_crl_strict`, `predefined_crl_retry_interval`, §6.2), and a failed provisioning closes its stores. Fixed along with it: `fetch_background` together with `crl_urls`/`crl_files` always failed, background-loaded CDP CRLs could never be updated (no stored locations), and `Cleanup` after a config error panicked. | `revocation.go`, `crl/crlrevocationchecker.go`, `crlrepository.RegisterCRL` |
+| 9 | Freshness | **Fixed** (branch `bugfixes`): an expired CRL no longer confirms "not revoked", and older CRLs are rejected on update. See §6.7 and §6.8. OCSP freshness is enforced too. | `crl/crlrepository` |
+| 10 | Config | **Fixed** (branch `bugfixes`): `trusted_*_certs_files` accept DER and PEM, and every certificate of a PEM bundle is used. Before, only PEM worked, only the first certificate of a bundle was loaded, and a file starting with another PEM block (such as a key) failed. | `configparser.go` `parseCertsFromFile` |
+| 11 | Lifecycle | Repository `Close` and `Cleanup` set map values to `nil` instead of deleting them. (The ticker goroutine leak is fixed since branch `bugfixes`: `Cleanup` closes `crlUpdateStop`.) An update that is already running when `Cleanup` is called finishes in the background, by design, so a reload isn't blocked. | `RevocationCheckerRepository.go`, `crlrepository.go` |
+| 12 | Updates | The global update mutex and `lastCrlUpdateFinishTime` are shared by all checkers, so one config's update can cause another's to be skipped. | `crl/crlrevocationchecker.go` |
+| 13 | Storage | Directories for old config hashes are never removed (TODO in `RevocationCheckerRepository.Cleanup`). | `work_dir` |
+| 16 | CRL deadlock | **Fixed** (branch `bugfixes`): `AddCRL` held the entry's write lock while calling `tryUpdateSignatureCertFromChain`, which locks it again. After a CRL update failed signature verification (for example after a CA key rollover), the next handshake with that CDP hung forever, and so did every later lookup of that CRL. Now the flag is read under a short read lock, and the signer repair from §6.5 works (`crlsignerrollover_test.go`). | `crlrepository.AddCRL` |
+| 15 | CRL security | **Fixed** (branch `bugfixes`): the client certificate no longer counts as a CRL signer candidate, and a candidate's subject must equal the CRL issuer. `IsCA`/`cRLSign` are intentionally not required (§6.5). | `core.NewIssuerCertificateChains`, `core.FindCertificateIssuerCandidates` |
+| 14 | Scope | Only the leaf is checked. There's no AIA CA-issuer fetching, no LDAP CDP, no indirect CRLs, and no configurable OCSP/CRL location override. | see README *Todos* |
+
+## 10. Test map
+| Package | Tests | Notes |
+|---|---|---|
+| `core/...` | yes | asn1, hashing, pemreader, signature strategies, chains |
+| `crl/crlloader` | yes | slow (~10 s) because of the retry delays |
+| `core/httpclient` | yes | local servers: slow but steady (not aborted), stalling, no response, 404, dripping with and without a cap, OCSP total timeout and size limit |
+| `crl/crlreader` | yes | uses `testdata/*.crl`/`*.pem`, including padding and no-extension cases |
+| `crl/crlrepository`, `crl/crlstore` | yes | leveldb tests create temporary dirs. `crlsignature_test.go`: CRL signer rules with real CRLs. `crlfreshness_test.go`: expiry, strict mode, rollback |
+| root package | yes | mode order, fallback and strict behavior (`revocation_checker_test.go`, fake methods), Caddyfile parsing of `ocsp_aia_strict` and the README example (`caddyfile_test.go`) |
+| `ocsp` | yes | local `httptest` OCSP responder with a generated CA: good, revoked, unknown, unreachable, strict, cache. `responseverifier_test.go` covers accepted signers and rejected responses (unknown or self-signed signer, delegated responder without EKU, expired or from another CA, wrong serial, wrong issuer, stale) |
+| `crl` (checker) | yes | predefined CRLs: load at startup, `fetch_background`, missing file with retry, strict and non-strict, invalid URL, `Cleanup` (`crlrevocationchecker_test.go`) |
+| root package (provisioning) | yes | unreachable CRL server, stores closed after failed provisioning, `Cleanup` after a config error, defaults, config hash unchanged (`provision_test.go`) |
+| `config` | **none** | plain structs |
