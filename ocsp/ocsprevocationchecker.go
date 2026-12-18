@@ -8,14 +8,16 @@ import (
 	"github.com/gr33nbl00d/caddy-revocation-validator/config"
 	"github.com/gr33nbl00d/caddy-revocation-validator/core"
 	"github.com/gr33nbl00d/caddy-revocation-validator/core/asn1parser"
+	"github.com/gr33nbl00d/caddy-revocation-validator/core/httpclient"
 	"github.com/gr33nbl00d/caddy-revocation-validator/core/utils"
 	"github.com/muesli/cache2go"
 	"go.uber.org/zap"
 	"golang.org/x/crypto/ocsp"
-	"io"
+
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -25,6 +27,9 @@ type OCSPRevocationChecker struct {
 	cache      *cache2go.CacheTable
 	// now returns the current time. Tests replace it, nil means time.Now.
 	now func() time.Time
+	// httpClient is created on first use from ocspConfig.RequestTimeout
+	httpClient     *http.Client
+	httpClientOnce sync.Once
 }
 
 func (c *OCSPRevocationChecker) currentTime() time.Time {
@@ -134,17 +139,25 @@ func (c *OCSPRevocationChecker) executeHttpRequest(ocspServer string, clientCert
 	if err != nil {
 		return nil, err
 	}
-	httpClient := &http.Client{}
-	httpResponse, err := httpClient.Do(httpRequest)
+	httpResponse, err := c.client().Do(httpRequest)
 	if err != nil {
 		return nil, err
 	}
 	defer utils.CloseWithErrorHandling(httpResponse.Body.Close)
-	output, err := io.ReadAll(httpResponse.Body)
-	if err != nil {
-		return nil, err
-	}
-	return output, nil
+	return httpclient.ReadOCSPResponse(httpResponse)
+}
+
+// client returns the HTTP client for OCSP requests, which aborts each request after
+// request_timeout.
+func (c *OCSPRevocationChecker) client() *http.Client {
+	c.httpClientOnce.Do(func() {
+		var timeout time.Duration
+		if c.ocspConfig != nil {
+			timeout = c.ocspConfig.RequestTimeout
+		}
+		c.httpClient = httpclient.NewOCSPClient(timeout)
+	})
+	return c.httpClient
 }
 
 func (c *OCSPRevocationChecker) prepareHttpRequest(ocspServer string, httpBody []byte) (*http.Request, error) {

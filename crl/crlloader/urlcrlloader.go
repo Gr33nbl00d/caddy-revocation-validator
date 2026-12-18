@@ -1,10 +1,9 @@
 package crlloader
 
 import (
+	"github.com/gr33nbl00d/caddy-revocation-validator/core/httpclient"
 	"github.com/gr33nbl00d/caddy-revocation-validator/core/utils"
 	"go.uber.org/zap"
-	"io"
-	"net/http"
 	"net/url"
 	"os"
 )
@@ -12,6 +11,8 @@ import (
 type URLLoader struct {
 	UrlString string
 	Logger    *zap.Logger
+	// Downloader downloads the CRL; nil means a downloader with the default timeouts
+	Downloader *httpclient.Downloader
 }
 
 func (L *URLLoader) LoadCRL(filePath string) error {
@@ -51,16 +52,11 @@ func (L *URLLoader) downloadCRL(url string, filePath string) error {
 		return err
 	}
 	defer utils.CloseWithErrorHandling(crlFile.Close)
-	httpRequest, err := http.Get(url)
-	if err != nil {
-		return err
+	downloader := L.Downloader
+	if downloader == nil {
+		downloader = httpclient.NewDownloader(0, 0)
 	}
-	defer utils.CloseWithErrorHandling(httpRequest.Body.Close)
-	_, err = io.Copy(crlFile, httpRequest.Body)
-	if err != nil {
-		return err
-	}
-	return nil
+	return downloader.Download(url, crlFile)
 }
 
 func (L *URLLoader) normalizeUrl() (string, error) {

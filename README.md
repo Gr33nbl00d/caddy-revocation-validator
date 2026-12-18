@@ -136,6 +136,8 @@ client_auth {
 				  "trusted_signature_certs_files" :["./certificates/customcacert.pem"],
 				  "predefined_crl_strict" : true,
 				  "predefined_crl_retry_interval" : "10s",
+				  "download_idle_timeout" : "60s",
+				  "download_max_duration" : "0s",
 				  "cdp_config": {
 					"crl_fetch_mode" : "fetch_actively",
 					"crl_cdp_strict" : true
@@ -146,7 +148,8 @@ client_auth {
 			                "trusted_responder_certs_files": [								
 						"./certificates/responderca.crt"
 					],
-	                                "ocsp_aia_strict" : true
+	                                "ocsp_aia_strict" : true,
+	                                "request_timeout" : "10s"
 				}
 			}
 		]
@@ -264,7 +267,9 @@ A signer whose key usage extension lacks `cRLSign` is still accepted, but a warn
 Configures if connections are denied while a CRL from `crl_urls` or `crl_files` is not loaded or has expired (Optional) (Default: true)
 
 A predefined CRL that can't be loaded during startup, for example because the network is not up yet after a reboot or the file is missing, does **not** stop Caddy from starting.
-A warning is logged and the CRL is retried every `predefined_crl_retry_interval` until it loads.
+Predefined CRLs are loaded in the background, so Caddy never waits for the network during startup.
+If one can't be loaded, a warning is logged and the CRL is retried every `predefined_crl_retry_interval` until it loads.
+With `predefined_crl_strict` the first clients may therefore be denied for a moment after startup, until the CRL has loaded.
 >true
 >
 > Description: Until every predefined CRL is loaded (and while one of them has expired, see [CRL freshness](#crl-freshness)), client certificates are denied when the CRL check runs.
@@ -282,6 +287,18 @@ Errors in the configuration itself, such as an invalid URL, still stop Caddy fro
 ### predefined_crl_retry_interval
 How often a CRL from `crl_urls` or `crl_files` that is not loaded yet is retried (Optional) (Default: 10s)
 Valid time units are “ns”, “us” (or “µs”), “ms”, “s”, “m”, “h”. Once loaded, the CRL is updated every `update_interval` like all other CRLs.
+
+### download_idle_timeout
+Aborts a CRL download when nothing has happened for this time (Optional) (Default: 60s)
+"Nothing happened" means no connection could be made, no response arrived, or no data was received since the last chunk.
+A download that keeps receiving data is **not** aborted, however long it takes, so large CRLs over slow links still work.
+A failed download is retried up to 5 times.
+
+### download_max_duration
+Aborts a CRL download that takes longer than this in total, even if data keeps arriving (Optional) (Default: 0 = no limit)
+Set it to protect against a server that sends data so slowly that `download_idle_timeout` never fires.
+
+A CRL download only succeeds with HTTP status 200. Any other status (for example an error page with 404) counts as a failed download.
 
 ### cdp_config
 Configures how CDP (Certificate Distribution Point Extension) entries in the client certificate are used
@@ -332,6 +349,12 @@ An OCSP response is only used if all of the following hold (RFC 6960 section 3.2
 * It is fresh. `thisUpdate` must not be in the future and `nextUpdate` (if present) must not have passed, with a tolerance of 5 minutes for clock skew.
 
 A response that fails these checks is ignored and the next OCSP server is tried. If no server gives a valid response, OCSP can't decide (see [mode](#mode) and [ocsp_aia_strict](#ocsp_aia_strict)).
+
+### request_timeout
+The maximum time one OCSP request may take in total, including connecting, sending the request and receiving the response (Optional) (Default: 10s)
+OCSP requests run inside the TLS handshake, so the client waits during this time. Unlike CRL downloads this is a total timeout: OCSP responses are small, and a responder that sends data very slowly must not hold the handshake open.
+When the time is up the request counts as failed and the next OCSP server of the certificate is tried. Successful answers are cached (see `default_cache_duration`), so later handshakes don't wait.
+Only HTTP status 200 is accepted, and responses larger than 1 MB are rejected.
 
 ### ocsp_aia_strict
 Configures if OCSP checking is mandatory to allow a connection if AIA is defined (Optional) (Default: false)

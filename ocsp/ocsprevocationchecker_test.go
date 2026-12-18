@@ -231,3 +231,25 @@ func TestIsRevokedUsesCachedAnswer(t *testing.T) {
 	assert.True(t, second.Determined, "the cached answer keeps its determined state")
 	assert.Equal(t, int32(1), atomic.LoadInt32(&requests))
 }
+
+func TestIsRevokedHangingResponderTimesOut(t *testing.T) {
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, _ *http.Request) {
+		<-release
+	}))
+	t.Cleanup(func() {
+		close(release)
+		server.Close()
+	})
+	pki := newTestPKI(t)
+	cert := pki.newClientCert(t, server.URL)
+	checker := &OCSPRevocationChecker{}
+	require.NoError(t, checker.Provision(&config.OCSPConfigParsed{RequestTimeout: 300 * time.Millisecond}, zap.NewNop()))
+	start := time.Now()
+
+	status, err := checker.IsRevoked(cert, [][]*x509.Certificate{{cert, pki.caCert}})
+
+	require.NoError(t, err)
+	assert.False(t, status.Determined)
+	assert.Less(t, time.Since(start), 5*time.Second, "the handshake must not wait forever")
+}

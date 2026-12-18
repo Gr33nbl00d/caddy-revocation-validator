@@ -8,6 +8,7 @@ import (
 	"github.com/gr33nbl00d/caddy-revocation-validator/config"
 	"github.com/gr33nbl00d/caddy-revocation-validator/core"
 	"github.com/gr33nbl00d/caddy-revocation-validator/core/asn1parser"
+	"github.com/gr33nbl00d/caddy-revocation-validator/core/httpclient"
 	"github.com/gr33nbl00d/caddy-revocation-validator/core/utils"
 	"github.com/gr33nbl00d/caddy-revocation-validator/crl/crlloader"
 	"github.com/gr33nbl00d/caddy-revocation-validator/crl/crlreader"
@@ -52,7 +53,7 @@ func NewCRLRepository(logger *zap.Logger, crlConfig *config.CRLConfigParsed, sto
 		make(map[string]*Entry),
 		crlConfig,
 		logger,
-		crlloader.DefaultCRLLoaderFactory{},
+		crlloader.DefaultCRLLoaderFactory{Downloader: httpclient.NewDownloader(crlConfig.DownloadIdleTimeout, crlConfig.DownloadMaxDuration)},
 		crlreader.StreamingCRLFileReader{},
 	}
 	return nil, &repository

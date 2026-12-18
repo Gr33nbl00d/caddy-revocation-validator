@@ -7,6 +7,8 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"math/big"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
@@ -110,6 +112,7 @@ func TestPredefinedCRLLoadedAtStartup(t *testing.T) {
 	crlFile := filepath.Join(t.TempDir(), "ca.crl")
 	pki.writeCRL(t, crlFile)
 	checker := provision(t, newConfig(t, pki, crlFile, true))
+	waitUntilLoaded(t, checker, pki)
 
 	good, err := checker.IsRevoked(pki.good, pki.chains(pki.good))
 	require.NoError(t, err)
@@ -129,6 +132,7 @@ func TestPredefinedCRLWithFetchBackground(t *testing.T) {
 	cfg := newConfig(t, pki, crlFile, true)
 	cfg.CDPConfigParsed.CRLFetchModeParsed = config.CRLFetchModeBackground
 	checker := provision(t, cfg)
+	waitUntilLoaded(t, checker, pki)
 
 	status, err := checker.IsRevoked(pki.good, pki.chains(pki.good))
 	require.NoError(t, err)
@@ -198,4 +202,34 @@ func workDir(t *testing.T) string {
 		assert.Eventually(t, func() bool { return os.RemoveAll(dir) == nil }, 30*time.Second, 50*time.Millisecond)
 	})
 	return dir
+}
+
+// waitUntilLoaded waits for the background load of the predefined CRLs.
+func waitUntilLoaded(t *testing.T, checker *CRLRevocationChecker, pki *testPKI) {
+	require.Eventually(t, func() bool {
+		_, err := checker.IsRevoked(pki.good, pki.chains(pki.good))
+		return err == nil
+	}, 10*time.Second, 10*time.Millisecond, "predefined CRL is loaded in the background")
+}
+
+func TestProvisionDoesNotWaitForHangingCRLServer(t *testing.T) {
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, _ *http.Request) {
+		<-release // accepts the connection but never answers
+	}))
+	t.Cleanup(func() {
+		close(release)
+		server.Close()
+	})
+	pki := newTestPKI(t)
+	cfg := newConfig(t, pki, "", true)
+	cfg.CRLFiles = nil
+	cfg.CRLUrls = []string{server.URL + "/ca.crl"}
+	start := time.Now()
+
+	checker := provision(t, cfg)
+
+	assert.Less(t, time.Since(start), time.Second, "Caddy must not wait for the network during startup")
+	_, err := checker.IsRevoked(pki.good, pki.chains(pki.good))
+	assert.ErrorContains(t, err, "predefined_crl_strict")
 }

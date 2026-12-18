@@ -124,3 +124,26 @@ func TestProvisionReturnsConfigErrors(t *testing.T) {
 	assert.Error(t, err, "the error must reach Caddy instead of being dropped")
 	assert.NoError(t, validator.Cleanup(), "Caddy calls Cleanup after the failed Provision")
 }
+
+func TestTimeoutConfigDefaultsAndValidation(t *testing.T) {
+	parsed, err := ParseConfig(&UnmarshalledRevocationConfig{CRLConfig: &config.CRLConfig{}, OCSPConfig: &config.OCSPConfig{}}, zap.NewNop())
+	require.NoError(t, err)
+	assert.Equal(t, 60*time.Second, parsed.CRLConfigParsed.DownloadIdleTimeout)
+	assert.Equal(t, time.Duration(0), parsed.CRLConfigParsed.DownloadMaxDuration)
+	assert.Equal(t, 10*time.Second, parsed.OCSOConfigParsed.RequestTimeout)
+
+	parsed, err = ParseConfig(&UnmarshalledRevocationConfig{}, zap.NewNop())
+	require.NoError(t, err)
+	assert.Equal(t, 10*time.Second, parsed.OCSOConfigParsed.RequestTimeout, "also without ocsp_config")
+
+	invalid := []*UnmarshalledRevocationConfig{
+		{CRLConfig: &config.CRLConfig{DownloadIdleTimeout: "0s"}},
+		{CRLConfig: &config.CRLConfig{DownloadIdleTimeout: "soon"}},
+		{CRLConfig: &config.CRLConfig{DownloadMaxDuration: "-1m"}},
+		{OCSPConfig: &config.OCSPConfig{RequestTimeout: "0s"}},
+	}
+	for _, cfg := range invalid {
+		_, err := ParseConfig(cfg, zap.NewNop())
+		assert.Error(t, err)
+	}
+}

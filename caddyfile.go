@@ -83,6 +83,11 @@ func parseCaddyfileOCSPConfig(d *caddyfile.Dispenser) (*config.OCSPConfig, error
 				return nil, d.Errf("invalid value for ocsp_aia_strict, expected true or false: %s", d.Val())
 			}
 			ocspConfig.OCSPAIAStrict = strict
+		case "request_timeout":
+			if !d.NextArg() {
+				return nil, d.ArgErr()
+			}
+			ocspConfig.RequestTimeout = d.Val()
 		default:
 			return nil, d.Errf("unknown subdirective for the ocsp config in the revocation verifier: %s", d.Val())
 		}
@@ -163,6 +168,16 @@ func parseCaddyFileCrlConfigEntry(d *caddyfile.Dispenser, crlConfig *config.CRLC
 			return nil, d.ArgErr(), true
 		}
 		crlConfig.PredefinedCRLRetryInterval = d.Val()
+	case "download_idle_timeout":
+		if !d.NextArg() {
+			return nil, d.ArgErr(), true
+		}
+		crlConfig.DownloadIdleTimeout = d.Val()
+	case "download_max_duration":
+		if !d.NextArg() {
+			return nil, d.ArgErr(), true
+		}
+		crlConfig.DownloadMaxDuration = d.Val()
 	default:
 		return nil, d.Errf("unknown subdirective for the crl config in the revocation verifier: %s", d.Val()), true
 	}
