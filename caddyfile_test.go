@@ -91,3 +91,31 @@ func TestCaddyfileReadmeExample(t *testing.T) {
 	assert.Equal(t, "30m", validator.OCSPConfig.DefaultCacheDuration)
 	assert.True(t, validator.OCSPConfig.OCSPAIAStrict)
 }
+
+func TestCaddyfilePredefinedCRLOptions(t *testing.T) {
+	validator, err := unmarshal(t, `revocation {
+		crl_config {
+			predefined_crl_strict false
+			predefined_crl_retry_interval 30s
+		}
+	}`)
+	require.NoError(t, err)
+	require.NotNil(t, validator.CRLConfig.PredefinedCRLStrict)
+	assert.False(t, *validator.CRLConfig.PredefinedCRLStrict)
+	assert.Equal(t, "30s", validator.CRLConfig.PredefinedCRLRetryInterval)
+
+	validator, err = unmarshal(t, `revocation {
+		crl_config {
+			work_dir ./w
+		}
+	}`)
+	require.NoError(t, err)
+	assert.Nil(t, validator.CRLConfig.PredefinedCRLStrict, "unset means default (true)")
+
+	_, err = unmarshal(t, `revocation {
+		crl_config {
+			predefined_crl_strict maybe
+		}
+	}`)
+	assert.ErrorContains(t, err, "predefined_crl_strict")
+}

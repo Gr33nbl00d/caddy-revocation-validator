@@ -85,6 +85,16 @@ type CRLConfig struct {
 	// If the signature cert is part of the client cert chain there is no need to configure a certificate here.
 	// PEM and DER encoding are both supported
 	TrustedSignatureCertsFiles []string `json:"trusted_signature_certs_files,omitempty"`
+	// PredefinedCRLStrict Configures if connections are denied while a CRL from crl_urls or crl_files is not loaded
+	// or has expired (Optional) (Default: true)
+	// A predefined CRL that can't be loaded during startup does not stop Caddy from starting. It is retried every
+	// predefined_crl_retry_interval until it loads.
+	// See: https://github.com/Gr33nbl00d/caddy-revocation-validator#predefined_crl_strict
+	PredefinedCRLStrict *bool `json:"predefined_crl_strict,omitempty"`
+	// PredefinedCRLRetryInterval How often a CRL from crl_urls or crl_files that is not loaded yet is retried (Optional) (Default: 10s)
+	// Valid time units are “ns”, “us” (or “µs”), “ms”, “s”, “m”, “h”
+	// See: https://github.com/Gr33nbl00d/caddy-revocation-validator#predefined_crl_retry_interval
+	PredefinedCRLRetryInterval string `json:"predefined_crl_retry_interval,omitempty"`
 }
 
 type CRLConfigParsed struct {
@@ -96,6 +106,8 @@ type CRLConfigParsed struct {
 	WorkDir                       string
 	CRLUrls                       []string
 	CRLFiles                      []string
+	PredefinedCRLStrict           bool
+	PredefinedCRLRetryInterval    time.Duration
 }
 
 type OCSPConfig struct {
