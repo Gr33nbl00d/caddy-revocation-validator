@@ -200,9 +200,11 @@ func parseCaddyfileCRLCDPConfig(d *caddyfile.Dispenser) (*config.CDPConfig, erro
 
 			b, err := strconv.ParseBool(d.Val())
 			if err != nil {
-				return nil, d.ArgErr()
+				return nil, d.Errf("invalid value for crl_cdp_strict, expected true or false: %s", d.Val())
 			}
 			cdpConfig.CRLCDPStrict = b
+		default:
+			return nil, d.Errf("unknown subdirective for the cdp config in the revocation verifier: %s", d.Val())
 		}
 	}
 	return &cdpConfig, nil
