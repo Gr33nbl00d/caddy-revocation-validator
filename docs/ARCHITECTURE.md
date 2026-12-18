@@ -112,7 +112,7 @@ registered or downloaded by it.
 
 ## 5. OCSP (`ocsp/ocsprevocationchecker.go`)
 
-1. **Cache lookup**: `cache2go` table `"ocsp_client"`, key = `issuerDN_subjectDN_serial`. A hit
+1. **Cache lookup**: the checker's own cache (`ocsp/responsecache.go`), key = `issuerDN_subjectDN_serial`. A hit
    returns the cached `RevocationStatus`, unless its response is no longer fresh (see step 5). A
    stale entry is deleted and counts as a miss.
 2. **Issuer candidates**: `core.NewCertificateChains(verifiedChains, trusted_responder_certs)`, then
@@ -300,7 +300,9 @@ out the client certificate. Configured trusted certs are added as single-cert ch
   take a read lock. Load, update swap and signature-cert refresh take the write lock.
 - The update mutex and the "last finished" time belong to each `CRLRevocationChecker`, so every
   configuration updates independently.
-- The OCSP cache is a **process-global** named `cache2go` table.
+- Every `OCSPRevocationChecker` has its own cache (`responseCache`, guarded by its own mutex). Answers are
+  only valid under the configuration that validated them, so configurations never share entries, and
+  cleaning up one configuration doesn't touch another's cache.
 
 ## 9. Known issues
 
@@ -314,7 +316,7 @@ Fix each one in its own change, with tests.
 | 3 | Mode | **Fixed** (branch `bugfixes`): the `prefer_*` modes now run the preferred method first and fall back only when it is undetermined. Strict modes deny without fallback. See §4. | `revocation_checker.go` |
 | 4 | OCSP security | **Fixed** (branch `bugfixes`): responses are only used after the serial, CertID issuer, authorized signer and freshness checks. See §5 step 5. | `ocsp/responseverifier.go` |
 | 5 | OCSP | **Fixed** (branch `bugfixes`): a failed issuer lookup is logged and gives an undetermined result. | `ocsp.IsRevoked` |
-| 6 | OCSP | The cache is process-global. Different configs share entries (the key now includes the issuer), and the `Cleanup` of one config flushes the cache for all of them. | `ocsp` |
+| 6 | OCSP | **Fixed** (branch `bugfixes`): the OCSP cache used to be one process-global table. An answer validated under one configuration's trusted responders and cache settings was also used by other configurations, and cleaning up one configuration flushed the cache of all. Each OCSP checker now has its own cache, and the `cache2go` dependency is gone. | `ocsp/responsecache.go` |
 | 7 | Network | **Fixed** (branch `bugfixes`): CRL downloads use an inactivity timeout (`download_idle_timeout`, 60s) with an optional total cap (`download_max_duration`, off by default). OCSP requests use a total timeout (`request_timeout`, 10s). Non-200 responses are rejected, and so are OCSP bodies over 1 MB. Predefined CRLs load in the background, so a hanging server can't delay Caddy's start. | `core/httpclient` |
 | 8 | Provision | **Fixed** (branch `bugfixes`): provisioning errors reach Caddy, a predefined CRL that can't be loaded is retried instead of breaking all handshakes (`predefined_crl_strict`, `predefined_crl_retry_interval`, §6.2), and a failed provisioning closes its stores. Fixed along with it: `fetch_background` together with `crl_urls`/`crl_files` always failed, background-loaded CDP CRLs could never be updated (no stored locations), and `Cleanup` after a config error panicked. | `revocation.go`, `crl/crlrevocationchecker.go`, `crlrepository.RegisterCRL` |
 | 9 | Freshness | **Fixed** (branch `bugfixes`): an expired CRL no longer confirms "not revoked", and older CRLs are rejected on update. See §6.7 and §6.8. OCSP freshness is enforced too. | `crl/crlrepository` |
@@ -335,7 +337,7 @@ Fix each one in its own change, with tests.
 | `crl/crlreader` | yes | uses `testdata/*.crl`/`*.pem`, including padding and no-extension cases |
 | `crl/crlrepository`, `crl/crlstore` | yes | leveldb tests create temporary dirs. `crlsignature_test.go`: CRL signer rules with real CRLs. `crlfreshness_test.go`: expiry, strict mode, rollback |
 | root package | yes | mode order, fallback and strict behavior (`revocation_checker_test.go`, fake methods), Caddyfile parsing of `ocsp_aia_strict` and the README example (`caddyfile_test.go`) |
-| `ocsp` | yes | local `httptest` OCSP responder with a generated CA: good, revoked, unknown, unreachable, strict, cache. `responseverifier_test.go` covers accepted signers and rejected responses (unknown or self-signed signer, delegated responder without EKU, expired or from another CA, wrong serial, wrong issuer, stale) |
+| `ocsp` | yes | local `httptest` OCSP responder with a generated CA: good, revoked, unknown, unreachable, strict, cache. `responsecache_test.go`: expiry, pruning, configurations don't share answers or flush each other. `responseverifier_test.go` covers accepted signers and rejected responses (unknown or self-signed signer, delegated responder without EKU, expired or from another CA, wrong serial, wrong issuer, stale) |
 | `crl` (checker) | yes | predefined CRLs: load at startup, `fetch_background`, missing file with retry, strict and non-strict, invalid URL, `Cleanup` (`crlrevocationchecker_test.go`) |
 | root package (provisioning) | yes | unreachable CRL server, stores closed after failed provisioning, `Cleanup` after a config error, defaults, config hash unchanged (`provision_test.go`) |
 | `config` | **none** | plain structs |

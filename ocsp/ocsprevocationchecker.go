@@ -10,7 +10,6 @@ import (
 	"github.com/gr33nbl00d/caddy-revocation-validator/core/asn1parser"
 	"github.com/gr33nbl00d/caddy-revocation-validator/core/httpclient"
 	"github.com/gr33nbl00d/caddy-revocation-validator/core/utils"
-	"github.com/muesli/cache2go"
 	"go.uber.org/zap"
 	"golang.org/x/crypto/ocsp"
 
@@ -24,7 +23,9 @@ import (
 type OCSPRevocationChecker struct {
 	ocspConfig *config.OCSPConfigParsed
 	logger     *zap.Logger
-	cache      *cache2go.CacheTable
+	// cache holds the results of this checker only, see responseCache
+	cache     *responseCache
+	cacheOnce sync.Once
 	// now returns the current time. Tests replace it, nil means time.Now.
 	now func() time.Time
 	// httpClient is created on first use from ocspConfig.RequestTimeout
@@ -90,7 +91,7 @@ func (c *OCSPRevocationChecker) IsRevoked(clientCertificate *x509.Certificate, v
 			}
 			evictionTime := c.calculateEvictionTime(ocspResponse)
 			if evictionTime > 0 {
-				c.cache.Add(cacheKey, evictionTime, revocationStatus)
+				c.responseCache().Add(cacheKey, evictionTime, revocationStatus)
 			}
 			return &revocationStatus, nil
 		}
@@ -185,18 +186,22 @@ func (c *OCSPRevocationChecker) filterHTTPOCSPServers(ocspServerList []string) [
 	return httpOcspUrls
 }
 
-func (c *OCSPRevocationChecker) tryGetResponseFromCache(cacheKey string) (*core.RevocationStatus, error) {
-	c.cache = cache2go.Cache("ocsp_client")
+// responseCache returns the cache of this checker, creating it on first use.
+func (c *OCSPRevocationChecker) responseCache() *responseCache {
+	c.cacheOnce.Do(func() {
+		c.cache = newResponseCache(c.currentTime)
+	})
+	return c.cache
+}
 
-	// Let's retrieve the item from the cache.
-	res, err := c.cache.Value(cacheKey)
+func (c *OCSPRevocationChecker) tryGetResponseFromCache(cacheKey string) (*core.RevocationStatus, error) {
+	response, err := c.responseCache().Value(cacheKey)
 	if err != nil {
 		return nil, err
 	}
-	response := res.Data().(core.RevocationStatus)
 	if response.OcspResponse != nil {
 		if err := verifyFreshness(response.OcspResponse, c.currentTime()); err != nil {
-			_, _ = c.cache.Delete(cacheKey)
+			c.responseCache().Delete(cacheKey)
 			return nil, fmt.Errorf("cached ocsp response is no longer fresh: %w", err)
 		}
 	}
