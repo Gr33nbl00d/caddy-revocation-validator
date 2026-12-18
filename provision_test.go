@@ -147,3 +147,17 @@ func TestTimeoutConfigDefaultsAndValidation(t *testing.T) {
 		assert.Error(t, err)
 	}
 }
+
+func TestCleanupRemovesCheckerFromRepository(t *testing.T) {
+	parsed := parse(t, &config.CRLConfig{WorkDir: workDir(t), StorageType: "memory"})
+	require.NoError(t, RevocationCheckerRepositoryInstance.Provision(caddy.Context{}, zap.NewNop(), parsed))
+	require.NoError(t, RevocationCheckerRepositoryInstance.Provision(caddy.Context{}, zap.NewNop(), parsed), "second module with the same config")
+
+	require.NoError(t, RevocationCheckerRepositoryInstance.Cleanup(parsed))
+	_, present := RevocationCheckerRepositoryInstance.crlRevocationCheckerRepository[parsed.ConfigHash]
+	assert.True(t, present, "still used by the second module")
+
+	require.NoError(t, RevocationCheckerRepositoryInstance.Cleanup(parsed))
+	_, present = RevocationCheckerRepositoryInstance.crlRevocationCheckerRepository[parsed.ConfigHash]
+	assert.False(t, present, "removed, not set to nil")
+}

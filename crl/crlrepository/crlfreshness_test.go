@@ -150,3 +150,16 @@ func TestBackgroundLoadedCRLCanBeUpdated(t *testing.T) {
 	require.True(t, repo.IsLoaded(testCRLIdentifier))
 	assert.NoError(t, repo.updateCRL(testCRLIdentifier), "later update")
 }
+
+func TestCloseRemovesEntries(t *testing.T) {
+	repo := newTestRepository(t)
+	loadTestCRL(t, repo)
+	require.Len(t, repo.crlRepository, 1)
+
+	repo.Close()
+
+	assert.Empty(t, repo.crlRepository, "entries are removed, not set to nil")
+	status, err := repo.IsRevoked(testCertificate(t, "Test Issuer", 1), nil)
+	require.NoError(t, err)
+	assert.False(t, status.Determined)
+}
