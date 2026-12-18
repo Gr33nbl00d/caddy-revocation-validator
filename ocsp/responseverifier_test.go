@@ -285,12 +285,12 @@ func TestStaleCachedResponseIsNotUsed(t *testing.T) {
 	}
 	_, err := checker.tryGetResponseFromCache(key) // initializes the cache table
 	require.Error(t, err)
-	checker.cache.Add(key, time.Hour, stale)
+	checker.responseCache().Add(key, time.Hour, stale)
 
 	_, err = checker.tryGetResponseFromCache(key)
 
 	assert.Error(t, err)
-	assert.False(t, checker.cache.Exists(key), "stale entry is removed from the cache")
+	assert.False(t, checker.responseCache().Exists(key), "stale entry is removed from the cache")
 }
 
 func TestEvictionTimeFollowsNextUpdate(t *testing.T) {
