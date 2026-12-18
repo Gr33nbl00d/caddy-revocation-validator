@@ -88,7 +88,7 @@ func parseCDPConfig(cdpConfig *config.CDPConfig) (*config.CDPConfigParsed, error
 			return nil, fmt.Errorf("crl_fetch_mode not recognized: %s", cdpConfig.CRLFetchMode)
 		}
 	}
-	return &config.CDPConfigParsed{fetchModeParsed, cdpConfig.CRLCDPStrict}, nil
+	return &config.CDPConfigParsed{CRLFetchModeParsed: fetchModeParsed, CRLCDPStrict: cdpConfig.CRLCDPStrict}, nil
 }
 
 func parseCRLConfig(crlConfig *config.CRLConfig) (*config.CRLConfigParsed, error) {

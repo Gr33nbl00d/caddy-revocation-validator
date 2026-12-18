@@ -30,7 +30,7 @@ go test ./... -covermode=atomic -coverprofile=coverage.out
 go test ./... -coverpkg=./... -coverprofile=coverage.out   # coverage including what the integration test reaches
 go test ./integration -v                       # integration tests with a real Caddy (about 10s)
 go test -short ./...                           # skips the integration tests and the large CRL test
-go vet ./...   # currently reports 3 pre-existing "unkeyed fields" warnings in configparser.go
+go vet ./...
 ```
 
 CI (`.github/workflows/ci.yml`) runs build and test on Ubuntu, macOS and Windows, and SonarCloud

@@ -88,7 +88,28 @@ func validateConfig(c *ParsedRevocationConfig) error {
 			if stat.IsDir() == false {
 				return fmt.Errorf("working directory is not a directory %v", c.CRLConfigParsed.WorkDir)
 			}
+			if err := validatePredefinedCRLSignatures(c.CRLConfigParsed); err != nil {
+				return err
+			}
 		}
+	}
+	return nil
+}
+
+// validatePredefinedCRLSignatures rejects predefined CRLs whose signature can never be verified.
+// They are loaded at startup, when there is no client chain to take the CA certificate from, so
+// with signature_validation_mode verify the signer must be in trusted_signature_certs_files.
+// Otherwise the CRLs would never load, and with predefined_crl_strict every client would be
+// denied forever.
+func validatePredefinedCRLSignatures(crlConfig *config.CRLConfigParsed) error {
+	predefined := len(crlConfig.CRLUrls) + len(crlConfig.CRLFiles)
+	if predefined == 0 || crlConfig.SignatureValidationModeParsed != config.SignatureValidationModeVerify {
+		return nil
+	}
+	if len(crlConfig.TrustedSignatureCerts) == 0 {
+		return errors.New("crl_urls and crl_files need trusted_signature_certs_files: their signature is verified " +
+			"when they are loaded at startup, before any client certificate chain is available " +
+			"(or set signature_validation_mode to verify_log or none)")
 	}
 	return nil
 }
