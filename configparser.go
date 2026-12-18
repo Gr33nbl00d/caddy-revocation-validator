@@ -1,6 +1,7 @@
 package revocation
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/hex"
@@ -282,11 +283,11 @@ func parseNonNegativeDuration(name string, value string) (time.Duration, error) 
 func parseTrustedOcspResponderCerts(ocspConfig *config.OCSPConfig) ([]*x509.Certificate, error) {
 	trustedResponderCerts := make([]*x509.Certificate, 0)
 	for _, certFile := range ocspConfig.TrustedResponderCertsFiles {
-		certificate, err := parseCertFromFile(certFile)
+		certificates, err := parseCertsFromFile(certFile)
 		if err != nil {
 			return nil, err
 		}
-		trustedResponderCerts = append(trustedResponderCerts, certificate)
+		trustedResponderCerts = append(trustedResponderCerts, certificates...)
 	}
 	return trustedResponderCerts, nil
 }
@@ -302,29 +303,54 @@ func parseDefaultCacheDuration(ocspConfig *config.OCSPConfig) (time.Duration, er
 func parseTrustedCrlSignerCerts(crlConfig *config.CRLConfig) ([]*x509.Certificate, error) {
 	trustedSignatureCerts := make([]*x509.Certificate, 0)
 	for _, certFile := range crlConfig.TrustedSignatureCertsFiles {
-		certificate, err := parseCertFromFile(certFile)
+		certificates, err := parseCertsFromFile(certFile)
 		if err != nil {
 			return nil, err
 		}
-		trustedSignatureCerts = append(trustedSignatureCerts, certificate)
+		trustedSignatureCerts = append(trustedSignatureCerts, certificates...)
 	}
 	return trustedSignatureCerts, nil
 }
 
-func parseCertFromFile(certFile string) (*x509.Certificate, error) {
+// parseCertsFromFile reads the certificates of a PEM or DER encoded file.
+//
+// A PEM file may contain several certificates (a bundle), and all of them are returned. Other
+// PEM blocks, such as private keys, are skipped. A file without PEM blocks is parsed as a single
+// DER encoded certificate.
+func parseCertsFromFile(certFile string) ([]*x509.Certificate, error) {
 	certBytes, err := os.ReadFile(certFile)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("could not read certificate file %s: %w", certFile, err)
 	}
-	block, _ := pem.Decode(certBytes)
-	if block == nil {
+	if !bytes.Contains(certBytes, []byte("-----BEGIN")) {
+		certificate, err := x509.ParseCertificate(certBytes)
+		if err != nil {
+			return nil, fmt.Errorf("could not parse DER certificate from file %s: %w", certFile, err)
+		}
+		return []*x509.Certificate{certificate}, nil
+	}
+
+	var certificates []*x509.Certificate
+	rest := certBytes
+	for {
+		var block *pem.Block
+		block, rest = pem.Decode(rest)
+		if block == nil {
+			break
+		}
+		if block.Type != "CERTIFICATE" {
+			continue
+		}
+		certificate, err := x509.ParseCertificate(block.Bytes)
+		if err != nil {
+			return nil, fmt.Errorf("could not parse certificate %d from file %s: %w", len(certificates)+1, certFile, err)
+		}
+		certificates = append(certificates, certificate)
+	}
+	if len(certificates) == 0 {
 		return nil, fmt.Errorf("no CERTIFICATE pem block found in %s", certFile)
 	}
-	certificate, err := x509.ParseCertificate(block.Bytes)
-	if err != nil {
-		return nil, fmt.Errorf("could not parse certificate from file #{certFile} %v", err)
-	}
-	return certificate, nil
+	return certificates, nil
 }
 
 func parseSignatureValidationMode(crlCfg *config.CRLConfig) (config.SignatureValidationMode, error) {
