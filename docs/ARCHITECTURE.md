@@ -174,7 +174,7 @@ Repository (crl/crlrepository)          map[locationID]*Entry, each Entry has it
     (server unreachable, file missing) never fail provisioning, so Caddy also starts while the
     network is still coming up after a reboot. A warning is logged, and the same goroutine retries
     every `predefined_crl_retry_interval` (default 10s) until all of them are loaded. It is serialized with the regular updates through
-    `crlUpdateMutex`. Downloads go through `loadCRLDetached`, which doesn't hold the entry lock while
+    the checker's `updateMutex`. Downloads go through `loadCRLDetached`, which doesn't hold the entry lock while
     downloading, so a slow server never blocks handshakes.
   - With `predefined_crl_strict` (**default true**), `CRLRevocationChecker.IsRevoked` returns an
     error (deny) while any predefined CRL is not loaded or not fresh. With `false`, such a CRL is
@@ -254,8 +254,9 @@ new → final and reopens it. Every step retries for Windows. If it fails, the t
 
 ### 6.7 Updates
 - `initCRLUpdateTicker`: runs one update right away, then one per `update_interval`.
-- `updateCRLs` holds a **package-global** mutex. Non-forced runs are skipped if the last update
-  finished less than `interval/2` ago, which avoids a burst of updates after config reloads.
+- `updateCRLs` holds the checker's own `updateMutex`. Non-forced runs are skipped if this checker's last update
+  finished less than `interval/2` ago. Different configurations have separate checkers, so they never
+  wait for or skip each other.
 - `Repository.UpdateCRLs` re-fetches every known entry. Entries that aren't loaded get a first load.
 - **Rollback protection** (`checkNotOlderThanCurrent`): an update whose `thisUpdate` is older than
   the CRL in use is rejected, and the current CRL is kept, so the CRL in use never goes back to
@@ -297,8 +298,8 @@ out the client certificate. Configured trusted certs are added as single-cert ch
 - `RevocationCheckerRepository` (global): RWMutex around map[configHash]entry.
 - `crlrepository.Repository`: RWMutex around the entry map, plus one RWMutex per `Entry`. Lookups
   take a read lock. Load, update swap and signature-cert refresh take the write lock.
-- The update mutex and the "last finished" time are **package globals in `crl`**, shared by all
-  checkers.
+- The update mutex and the "last finished" time belong to each `CRLRevocationChecker`, so every
+  configuration updates independently.
 - The OCSP cache is a **process-global** named `cache2go` table.
 
 ## 9. Known issues
@@ -319,7 +320,7 @@ Fix each one in its own change, with tests.
 | 9 | Freshness | **Fixed** (branch `bugfixes`): an expired CRL no longer confirms "not revoked", and older CRLs are rejected on update. See §6.7 and §6.8. OCSP freshness is enforced too. | `crl/crlrepository` |
 | 10 | Config | **Fixed** (branch `bugfixes`): `trusted_*_certs_files` accept DER and PEM, and every certificate of a PEM bundle is used. Before, only PEM worked, only the first certificate of a bundle was loaded, and a file starting with another PEM block (such as a key) failed. | `configparser.go` `parseCertsFromFile` |
 | 11 | Lifecycle | Repository `Close` and `Cleanup` set map values to `nil` instead of deleting them. (The ticker goroutine leak is fixed since branch `bugfixes`: `Cleanup` closes `crlUpdateStop`.) An update that is already running when `Cleanup` is called finishes in the background, by design, so a reload isn't blocked. | `RevocationCheckerRepository.go`, `crlrepository.go` |
-| 12 | Updates | The global update mutex and `lastCrlUpdateFinishTime` are shared by all checkers, so one config's update can cause another's to be skipped. | `crl/crlrevocationchecker.go` |
+| 12 | Updates | **Fixed** (branch `bugfixes`): the update mutex and the time of the last update used to be package globals shared by all configurations, so one configuration's update could make another skip its own or wait for it. They now belong to each CRL checker. | `crl/crlrevocationchecker.go` |
 | 13 | Storage | Directories for old config hashes are never removed (TODO in `RevocationCheckerRepository.Cleanup`). | `work_dir` |
 | 16 | CRL deadlock | **Fixed** (branch `bugfixes`): `AddCRL` held the entry's write lock while calling `tryUpdateSignatureCertFromChain`, which locks it again. After a CRL update failed signature verification (for example after a CA key rollover), the next handshake with that CDP hung forever, and so did every later lookup of that CRL. Now the flag is read under a short read lock, and the signer repair from §6.5 works (`crlsignerrollover_test.go`). | `crlrepository.AddCRL` |
 | 15 | CRL security | **Fixed** (branch `bugfixes`): the client certificate no longer counts as a CRL signer candidate, and a candidate's subject must equal the CRL issuer. `IsCA`/`cRLSign` are intentionally not required (§6.5). | `core.NewIssuerCertificateChains`, `core.FindCertificateIssuerCandidates` |

@@ -25,6 +25,11 @@ type CRLRevocationChecker struct {
 	// retryStop stops the retry of predefined CRLs that could not be loaded
 	retryStop chan struct{}
 	stopOnce  sync.Once
+	// updateMutex serializes the CRL updates and loads of this checker. It is per checker, so the
+	// updates of different configurations don't wait for or skip each other.
+	updateMutex sync.Mutex
+	// lastUpdateFinished is when the last regular update of this checker finished (guarded by updateMutex)
+	lastUpdateFinished time.Time
 }
 
 type predefinedCRL struct {
@@ -124,8 +129,8 @@ func (c *CRLRevocationChecker) registerPredefinedCRLs(locations []*core.CRLLocat
 // still not loaded.
 func (c *CRLRevocationChecker) loadPredefinedCRLs(chains *core.CertificateChains) []predefinedCRL {
 	// serialize with the regular CRL updates
-	crlUpdateMutex.Lock()
-	defer crlUpdateMutex.Unlock()
+	c.updateMutex.Lock()
+	defer c.updateMutex.Unlock()
 	var pending []predefinedCRL
 	for _, predefined := range c.predefinedCRLs {
 		c.logger.Info("loading crl from location " + predefined.description)
@@ -176,8 +181,8 @@ func (c *CRLRevocationChecker) startPredefinedCRLLoading(chains *core.Certificat
 
 func (c *CRLRevocationChecker) retryPredefinedCRLs(pending []predefinedCRL, chains *core.CertificateChains) []predefinedCRL {
 	// serialize with the regular CRL updates
-	crlUpdateMutex.Lock()
-	defer crlUpdateMutex.Unlock()
+	c.updateMutex.Lock()
+	defer c.updateMutex.Unlock()
 	var stillPending []predefinedCRL
 	for _, predefined := range pending {
 		var err error
@@ -239,8 +244,8 @@ func (c *CRLRevocationChecker) initCRLUpdateTicker() {
 
 }
 func (c *CRLRevocationChecker) updateCRLs(forceUpdate bool) {
-	crlUpdateMutex.Lock()
-	defer crlUpdateMutex.Unlock()
+	c.updateMutex.Lock()
+	defer c.updateMutex.Unlock()
 
 	// If crl update was recently done, don't do it again for now. Although the ticker
 	// drops missed ticks for us, config reloads discard the old ticker and replace it
@@ -255,17 +260,12 @@ func (c *CRLRevocationChecker) updateCRLs(forceUpdate bool) {
 	}
 	defer func() {
 		// mark when crl update was last finished
-		lastCrlUpdateFinishTime = time.Now()
+		c.lastUpdateFinished = time.Now()
 	}()
 
 	c.crlRepository.UpdateCRLs()
 }
 
 func (c *CRLRevocationChecker) updateWasRecentlyFinished() bool {
-	return !lastCrlUpdateFinishTime.IsZero() && (time.Since(lastCrlUpdateFinishTime) < c.crlConfig.UpdateIntervalParsed/2)
+	return !c.lastUpdateFinished.IsZero() && (time.Since(c.lastUpdateFinished) < c.crlConfig.UpdateIntervalParsed/2)
 }
-
-var (
-	crlUpdateMutex          sync.Mutex
-	lastCrlUpdateFinishTime time.Time
-)
