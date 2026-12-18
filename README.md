@@ -257,7 +257,7 @@ PEM and DER encoding are both supported
 (Optional) A predefined list of files of CA certificates which are trusted for CRL signing.
 These certificates will be used to verify CRL signature if the CRL signature cert is not part of the client cert chain.
 If the signature cert is part of the client cert chain there is no need to configure a certificate here.
-PEM and DER encoding are both supported
+PEM and DER encoding are both supported. A PEM file may contain several certificates (a bundle), and all of them are used. Other PEM blocks, such as keys, are ignored.
 
 A CRL signature is accepted from a CA certificate of the client's chain (never the client certificate itself) or from one of these certificates.
 In both cases the certificate's subject must match the issuer named in the CRL.
@@ -337,7 +337,7 @@ in this case default_cache_duration will be ignored
 (Optional) A predefined list of files of CA certificates which are trusted to verify the OCSP response signature.
 These certificates will be used to verify OCSP response signature if the ocsp response signature cert is not part of the client cert chain.
 If the signature cert is part of the client cert chain there is no need to configure a certificate here.
-PEM and DER encoding are both supported
+PEM and DER encoding are both supported. A PEM file may contain several certificates (a bundle), and all of them are used. Other PEM blocks, such as keys, are ignored.
 
 ### OCSP response validation
 An OCSP response is only used if all of the following hold (RFC 6960 section 3.2):
