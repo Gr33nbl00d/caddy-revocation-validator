@@ -34,9 +34,16 @@ type TestingCrlLoader struct {
 }
 
 type TestingCRLReader struct {
+	// thisUpdate and nextUpdate of the CRL; a zero thisUpdate means now, a zero nextUpdate means none
+	thisUpdate time.Time
+	nextUpdate time.Time
 }
 
 func (t *TestingCRLReader) ReadCRL(crlProcessor crlreader.CRLProcessor, _ string) (*crlreader.CRLReadResult, error) {
+	thisUpdate := t.thisUpdate
+	if thisUpdate.IsZero() {
+		thisUpdate = time.Now()
+	}
 
 	issuer := &pkix.RDNSequence{
 		pkix.RelativeDistinguishedNameSET{
@@ -49,7 +56,7 @@ func (t *TestingCRLReader) ReadCRL(crlProcessor crlreader.CRLProcessor, _ string
 	serialBigInt := new(big.Int)
 	serialBigInt.SetUint64(52314123)
 
-	err := crlProcessor.StartUpdateCrl(&crlreader.CRLMetaInfo{Issuer: *issuer, ThisUpdate: time.Now()})
+	err := crlProcessor.StartUpdateCrl(&crlreader.CRLMetaInfo{Issuer: *issuer, ThisUpdate: thisUpdate, NextUpdate: t.nextUpdate})
 	if err != nil {
 		return nil, err
 	}
