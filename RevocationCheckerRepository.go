@@ -44,6 +44,7 @@ func (c *RevocationCheckerRepository) Provision(ctx caddy.Context, logger *zap.L
 		c.crlRevocationCheckerRepository[config.ConfigHash] = entry
 	}
 	entry.IncreaseUsageCount()
+	c.startStorageCleanup(logger)
 	return nil
 }
 
@@ -62,10 +63,8 @@ func (c *RevocationCheckerRepository) Cleanup(config *ParsedRevocationConfig) er
 				return err
 			}
 		}
-		//todo cleanup of unneded directories, In case config hash is changed directory stays forever
-		//but this might be problematic because it might be just a temporary change for example temp disable the checking
-		//suggestion1: allow option to configure if stores should always be recreated on server start and can therefore be deleted during cleanup
-		//suggestion2: allow to define an unused store time delay (if the files of the leveldb are older than x days not been updated you can delete it)
+		// the storage directory is kept, so CRLs on disk survive restarts (Caddy also calls
+		// Cleanup on shutdown); unused directories are removed by cleanUnusedStorage
 	}
 	return nil
 }
