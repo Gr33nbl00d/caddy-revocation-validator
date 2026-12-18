@@ -54,11 +54,13 @@ func (c *RevocationCheckerRepository) Cleanup(config *ParsedRevocationConfig) er
 	if entry != nil {
 		count := entry.DecreaseUsageCount()
 		if count == 0 {
+			// remove the entry even if cleanup fails, so that a later configuration with the
+			// same hash never reuses a checker that was already shut down
+			delete(c.crlRevocationCheckerRepository, config.ConfigHash)
 			err := entry.RevocationChecker.Cleanup()
 			if err != nil {
 				return err
 			}
-			c.crlRevocationCheckerRepository[config.ConfigHash] = nil
 		}
 		//todo cleanup of unneded directories, In case config hash is changed directory stays forever
 		//but this might be problematic because it might be just a temporary change for example temp disable the checking

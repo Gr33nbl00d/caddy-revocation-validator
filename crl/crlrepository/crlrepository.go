@@ -760,5 +760,5 @@ func (R *Repository) closeRepositoryEntry(entry *Entry, id string) {
 	if entry.CRLStore != nil {
 		entry.CRLStore.Close()
 	}
-	R.crlRepository[id] = nil
+	delete(R.crlRepository, id) // deleting while ranging over the map in Close is allowed in Go
 }
