@@ -212,6 +212,15 @@ Valid time units are “ns”, “us” (or “µs”), “ms”, “s”, “m�
 
 See: https://pkg.go.dev/time#ParseDuration
 
+### CRL freshness
+A CRL is only trusted to confirm that a certificate is *not* revoked while it is fresh:
+its `thisUpdate` is not in the future and its `nextUpdate` (if present) has not passed, with a fixed tolerance of 5 minutes for clock skew.
+* An expired CRL is still used to deny certificates it lists as revoked.
+* For other certificates an expired CRL gives no answer. In `prefer_*` modes OCSP is tried instead, and with `crl_cdp_strict` the connection is denied.
+* An update that downloads a CRL older than the one in use (by `thisUpdate`) is rejected, and the current CRL is kept.
+
+Choose an `update_interval` well below your CA's CRL validity period so that a new CRL is fetched before the old one expires.
+
 ### signature_validation_mode
 Configures the signature validation or the CRL
 
@@ -270,7 +279,7 @@ Configures if CRL checking is mandatory to allow a connection if CDP is defined 
 In strict mode it is required that if a CDP is defined inside the certificate.
 The CRL needs to be downloaded from one of the CDP locations and needs to be checked to gain access
 If the CRL can not be downloaded, the validation of the crl signature failed (see signature_validation_mode),
-or the CRL is not downloaded yet (see crl_fetch_mode) connection is denied.
+or the CRL is not downloaded yet (see crl_fetch_mode), or the CRL has expired (see [CRL freshness](#crl-freshness)), connection is denied.
 The denial is final. In `prefer_crl` mode, OCSP is not tried as a fallback.
 This only applies when the CRL check runs. In `prefer_ocsp` mode, a definite OCSP answer skips the CRL check.
 
@@ -342,7 +351,6 @@ Some features are still missing:
 
 * LDAP Support for CDPs in CRLs is missing
 * Allow overriding of OCSP locations and CRL locations via config
-* Check CRL nextupdate field if the CRL is outdated/make configurable what to do / allow grace time
 * Support AIA extension to retrieve certificate from url if defined (CRL+OCSP)
 * OCSP Caching is not fully compliant with RFC 5019 Setion 6 - Caching Recommendations as HTTP caching directives are not used
 

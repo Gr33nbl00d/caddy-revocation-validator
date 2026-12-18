@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sync"
+	"time"
 )
 
 type Repository struct {
@@ -162,6 +163,7 @@ func (R *Repository) loadCRL(entry *Entry, chains *core.CertificateChains) (err 
 			R.logger.Debug("crl loaded successfully", zap.String("crl", entry.CRLLoader.GetDescription()))
 		}
 	}
+	R.warnIfNotFresh(entry.CRLStore, entry.CRLLoader.GetDescription())
 	entry.Loaded = true
 	entry.Chains = nil
 	return nil
@@ -206,9 +208,14 @@ func (R *Repository) IsRevoked(certificate *x509.Certificate, locations *core.CR
 		if err != nil {
 			return nil, err
 		}
-		//In strict mode enforce CDP CRL is loaded otherwise abort
-		if R.crlConfig.CDPConfigParsed.CRLCDPStrict && R.isEntryPresentAndLoaded(identifier) == false {
-			return nil, fmt.Errorf("CRL defined in CDP was not loaded")
+		//In strict mode enforce CDP CRL is loaded and fresh otherwise abort
+		if R.crlConfig.CDPConfigParsed.CRLCDPStrict {
+			if err := R.checkEntryLoadedAndFresh(identifier); err != nil {
+				if errors.Is(err, errCRLNotLoaded) {
+					return nil, errors.New("CRL defined in CDP was not loaded")
+				}
+				return nil, fmt.Errorf("CRL defined in CDP is not fresh: %w", err)
+			}
 		}
 	}
 	identifiers := R.getCurrentIdentifiers()
@@ -261,7 +268,70 @@ func (R *Repository) checkCrl(issuer *pkix.RDNSequence, serial *big.Int, identif
 			zap.String("crl", repositoryEntry.CRLLoader.GetDescription()), zap.Error(err))
 		return status, false, nil
 	}
-	return status, metaInfo.Issuer.String() == issuer.String(), nil
+	if metaInfo.Issuer.String() != issuer.String() {
+		return status, false, nil
+	}
+	if err := checkCRLFreshness(metaInfo, time.Now()); err != nil {
+		// revoked entries of an expired CRL still count (checked above), "not revoked" does not
+		R.logger.Debug("crl is not fresh, it is not used to decide revocation status",
+			zap.String("crl", repositoryEntry.CRLLoader.GetDescription()), zap.Error(err))
+		return status, false, nil
+	}
+	return status, true, nil
+}
+
+// checkNotOlderThanCurrent rejects a downloaded CRL that was issued before the CRL currently in
+// use. Otherwise an attacker could replay an older, validly signed CRL from before a revocation.
+func (R *Repository) checkNotOlderThanCurrent(entry *Entry, newStore crlstore.CRLStore) error {
+	entry.entryLock.RLock()
+	currentStore := entry.CRLStore
+	var current *crlreader.CRLMetaInfo
+	var err error
+	if currentStore != nil {
+		current, err = currentStore.GetCRLMetaInfo()
+	}
+	entry.entryLock.RUnlock()
+	if currentStore == nil || err != nil {
+		// nothing to compare with
+		return nil
+	}
+	downloaded, err := newStore.GetCRLMetaInfo()
+	if err != nil {
+		return fmt.Errorf("downloaded crl has no meta info: %w", err)
+	}
+	if downloaded.ThisUpdate.Before(current.ThisUpdate) {
+		return fmt.Errorf("downloaded crl (thisUpdate %v) is older than the crl in use (thisUpdate %v)",
+			downloaded.ThisUpdate, current.ThisUpdate)
+	}
+	return nil
+}
+
+func (R *Repository) warnIfNotFresh(store crlstore.CRLStore, description string) {
+	metaInfo, err := store.GetCRLMetaInfo()
+	if err != nil {
+		return
+	}
+	if err := checkCRLFreshness(metaInfo, time.Now()); err != nil {
+		R.logger.Warn("loaded crl is not fresh, it is only used for revoked entries until a fresh crl is available",
+			zap.String("crl", description), zap.Error(err))
+	}
+}
+
+// crlClockSkewTolerance is how far thisUpdate may lie in the future and nextUpdate in the past
+// before a CRL counts as not fresh. It is the same tolerance as for OCSP responses.
+const crlClockSkewTolerance = 5 * time.Minute
+
+// checkCRLFreshness returns an error if the CRL is not valid at now: thisUpdate lies in the
+// future or nextUpdate has passed (RFC 5280 section 5.1.2.5). A CRL without nextUpdate has no
+// expiry date and counts as fresh.
+func checkCRLFreshness(metaInfo *crlreader.CRLMetaInfo, now time.Time) error {
+	if metaInfo.ThisUpdate.After(now.Add(crlClockSkewTolerance)) {
+		return fmt.Errorf("crl thisUpdate %v is in the future", metaInfo.ThisUpdate)
+	}
+	if !metaInfo.NextUpdate.IsZero() && now.After(metaInfo.NextUpdate.Add(crlClockSkewTolerance)) {
+		return fmt.Errorf("crl expired at nextUpdate %v", metaInfo.NextUpdate)
+	}
+	return nil
 }
 
 func (R *Repository) getCurrentIdentifiers() []string {
@@ -355,6 +425,11 @@ func (R *Repository) updateCrlEntry(entry *Entry, newChains *core.CertificateCha
 	if err != nil {
 		return err
 	}
+	err = R.checkNotOlderThanCurrent(entry, store)
+	if err != nil {
+		return err
+	}
+	R.warnIfNotFresh(store, entry.CRLLoader.GetDescription())
 	if R.crlConfig.SignatureValidationModeParsed != config.SignatureValidationModeNone {
 		R.logger.Info("verify crl signature of crl " + entry.CRLLoader.GetDescription())
 		signatureCert, err := R.verifyCRLSignature(result, chains)
@@ -522,14 +597,23 @@ func (R *Repository) deleteEntrySync(identifier string) {
 	delete(R.crlRepository, identifier)
 }
 
-func (R *Repository) isEntryPresentAndLoaded(identifier string) bool {
-	entrySync := R.getEntrySync(identifier)
-	if entrySync != nil {
-		entrySync.entryLock.RLock()
-		defer entrySync.entryLock.RUnlock()
-		return entrySync.Loaded
+var errCRLNotLoaded = errors.New("crl is not loaded")
+
+func (R *Repository) checkEntryLoadedAndFresh(identifier string) error {
+	entry := R.getEntrySync(identifier)
+	if entry == nil {
+		return errCRLNotLoaded
 	}
-	return false
+	entry.entryLock.RLock()
+	defer entry.entryLock.RUnlock()
+	if !entry.Loaded || entry.CRLStore == nil {
+		return errCRLNotLoaded
+	}
+	metaInfo, err := entry.CRLStore.GetCRLMetaInfo()
+	if err != nil {
+		return fmt.Errorf("crl has no meta info: %w", err)
+	}
+	return checkCRLFreshness(metaInfo, time.Now())
 }
 
 func (R *Repository) loadActively(entry *Entry, chains *core.CertificateChains, crlLocations *core.CRLLocations) error {
