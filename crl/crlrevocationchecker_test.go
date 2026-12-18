@@ -269,3 +269,20 @@ func TestUpdatesOfDifferentCheckersDoNotBlockEachOther(t *testing.T) {
 		t.Fatal("the update of one configuration waited for another one")
 	}
 }
+
+func TestProvisionRemovesLeftoverDatabasesOfItsConfiguration(t *testing.T) {
+	pki := newTestPKI(t)
+	crlFile := filepath.Join(t.TempDir(), "ca.crl")
+	pki.writeCRL(t, crlFile)
+	cfg := newConfig(t, pki, crlFile, true)
+	cfg.StorageTypeParsed = config.Disk
+	leftover := filepath.Join(cfg.WorkDir, "test", "crl_interrupted_tmp")
+	require.NoError(t, os.MkdirAll(leftover, 0700))
+	otherConfig := filepath.Join(cfg.WorkDir, "other", "crl_running_tmp")
+	require.NoError(t, os.MkdirAll(otherConfig, 0700))
+
+	provision(t, cfg) // config hash "test"
+
+	assert.NoDirExists(t, leftover, "leftover of an interrupted update of this configuration")
+	assert.DirExists(t, otherConfig, "other configurations are not touched")
+}

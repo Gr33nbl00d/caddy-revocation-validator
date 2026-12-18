@@ -250,7 +250,21 @@ Repository (crl/crlrepository)          map[locationID]*Entry, each Entry has it
 An **update** always builds a new temporary store (leveldb: a `crl_<uuid>_tmp` dir), fills it, and
 then calls `oldStore.Update(newStore)`. For leveldb this closes both DBs, renames old → temp, renames
 new → final and reopens it. Every step retries for Windows. If it fails, the temp store is deleted.
-`DeleteTempFilesIfExist` removes leftover `crl_*_tmp` entries in `work_dir` at startup.
+**Cleanup of the disk storage:**
+- Download temp files (`work_dir/crl_*_tmp`) are deleted after each download, and leftovers by
+  `DeleteTempFilesIfExist` at startup.
+- Temporary databases of an update live **inside** the configuration directory
+  (`work_dir/<hash>/crl_<uuid>_tmp`). Leftovers, from an interrupted update or an old copy that
+  couldn't be deleted, are removed when the CRL checker of that configuration starts
+  (`crlstore.DeleteLeftoverTempEntries`). At that point no update of that configuration runs yet.
+- **Unused configuration directories** are removed by `RevocationCheckerRepository.cleanUnusedStorage`
+  (`storagecleanup.go`), 5 minutes after startup and then every 24 h, like Caddy's own storage
+  cleaning. Only directories whose name is a config hash (64 lowercase hex characters) are
+  considered, in the work dirs of all active configurations, and those of active configurations are
+  kept. The cleanup doesn't happen in `Cleanup`, because Caddy calls that on every shutdown too, and
+  CRLs on disk must survive restarts. The 5-minute delay lets Caddy provision all configurations
+  first. **A `work_dir` must not be shared by several Caddy instances.** The worst case of removing
+  a directory too early (an old configuration coming back) is that its CRLs are downloaded again.
 
 ### 6.7 Updates
 - `initCRLUpdateTicker`: runs one update right away, then one per `update_interval`.
@@ -323,7 +337,7 @@ Fix each one in its own change, with tests.
 | 10 | Config | **Fixed** (branch `bugfixes`): `trusted_*_certs_files` accept DER and PEM, and every certificate of a PEM bundle is used. Before, only PEM worked, only the first certificate of a bundle was loaded, and a file starting with another PEM block (such as a key) failed. | `configparser.go` `parseCertsFromFile` |
 | 11 | Lifecycle | **Fixed** (branch `bugfixes`): closed CRL entries and released checkers are removed from their maps instead of being set to `nil`, and a checker is unregistered even if its cleanup fails. The update goroutine leak is fixed too. An update that is already running when `Cleanup` is called finishes in the background, by design, so a reload isn't blocked. | `RevocationCheckerRepository.go`, `crlrepository.go` |
 | 12 | Updates | **Fixed** (branch `bugfixes`): the update mutex and the time of the last update used to be package globals shared by all configurations, so one configuration's update could make another skip its own or wait for it. They now belong to each CRL checker. | `crl/crlrevocationchecker.go` |
-| 13 | Storage | Directories for old config hashes are never removed (TODO in `RevocationCheckerRepository.Cleanup`). | `work_dir` |
+| 13 | Storage | **Fixed** (branch `bugfixes`): directories of configurations that are no longer used are removed 5 minutes after startup and then daily (§6.6). Leftover temporary databases inside a configuration directory are removed at startup too. Before, the startup cleanup only looked directly in `work_dir` and never found them, although the log promised it. | `storagecleanup.go`, `crlstore.DeleteLeftoverTempEntries` |
 | 16 | CRL deadlock | **Fixed** (branch `bugfixes`): `AddCRL` held the entry's write lock while calling `tryUpdateSignatureCertFromChain`, which locks it again. After a CRL update failed signature verification (for example after a CA key rollover), the next handshake with that CDP hung forever, and so did every later lookup of that CRL. Now the flag is read under a short read lock, and the signer repair from §6.5 works (`crlsignerrollover_test.go`). | `crlrepository.AddCRL` |
 | 15 | CRL security | **Fixed** (branch `bugfixes`): the client certificate no longer counts as a CRL signer candidate, and a candidate's subject must equal the CRL issuer. `IsCA`/`cRLSign` are intentionally not required (§6.5). | `core.NewIssuerCertificateChains`, `core.FindCertificateIssuerCandidates` |
 | 14 | Scope | Only the leaf is checked. There's no AIA CA-issuer fetching, no LDAP CDP, no indirect CRLs, and no configurable OCSP/CRL location override. | see README *Todos* |
@@ -335,9 +349,9 @@ Fix each one in its own change, with tests.
 | `crl/crlloader` | yes | slow (~10 s) because of the retry delays |
 | `core/httpclient` | yes | local servers: slow but steady (not aborted), stalling, no response, 404, dripping with and without a cap, OCSP total timeout and size limit |
 | `crl/crlreader` | yes | uses `testdata/*.crl`/`*.pem`, including padding and no-extension cases |
-| `crl/crlrepository`, `crl/crlstore` | yes | leveldb tests create temporary dirs. `crlsignature_test.go`: CRL signer rules with real CRLs. `crlfreshness_test.go`: expiry, strict mode, rollback |
+| `crl/crlrepository`, `crl/crlstore` | yes | leveldb tests create temporary dirs. `tempcleanup_test.go`: leftover temporary databases. `crlsignature_test.go`: CRL signer rules with real CRLs. `crlfreshness_test.go`: expiry, strict mode, rollback |
 | root package | yes | mode order, fallback and strict behavior (`revocation_checker_test.go`, fake methods), Caddyfile parsing of `ocsp_aia_strict` and the README example (`caddyfile_test.go`) |
 | `ocsp` | yes | local `httptest` OCSP responder with a generated CA: good, revoked, unknown, unreachable, strict, cache. `responsecache_test.go`: expiry, pruning, configurations don't share answers or flush each other. `responseverifier_test.go` covers accepted signers and rejected responses (unknown or self-signed signer, delegated responder without EKU, expired or from another CA, wrong serial, wrong issuer, stale) |
 | `crl` (checker) | yes | predefined CRLs: load at startup, `fetch_background`, missing file with retry, strict and non-strict, invalid URL, `Cleanup` (`crlrevocationchecker_test.go`) |
-| root package (provisioning) | yes | unreachable CRL server, stores closed after failed provisioning, `Cleanup` after a config error, defaults, config hash unchanged (`provision_test.go`) |
+| root package (provisioning) | yes | `storagecleanup_test.go`: unused config directories, unreachable CRL server, stores closed after failed provisioning, `Cleanup` after a config error, defaults, config hash unchanged (`provision_test.go`) |
 | `config` | **none** | plain structs |

@@ -9,6 +9,7 @@ import (
 	"github.com/gr33nbl00d/caddy-revocation-validator/crl/crlstore"
 	"go.uber.org/zap"
 	"log"
+	"path/filepath"
 	"runtime/debug"
 	"sync"
 	"time"
@@ -88,6 +89,11 @@ func (c *CRLRevocationChecker) Provision(crlConfig *config.CRLConfigParsed, logg
 	}
 	c.crlRepository = repository
 	c.crlRepository.DeleteTempFilesIfExist()
+	if storeType == crlstore.LevelDB {
+		// databases left behind by an interrupted update of this configuration; no update of
+		// this configuration runs yet, and a configuration directory belongs to one checker
+		crlstore.DeleteLeftoverTempEntries(filepath.Join(crlConfig.WorkDir, configHash), logger)
+	}
 
 	logger.Info("creating crl certificate chains")
 	chains := core.NewCertificateChains(nil, crlConfig.TrustedSignatureCerts)

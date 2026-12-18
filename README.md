@@ -192,6 +192,12 @@ How the `prefer_*` modes decide:
 Certificate Revocation List Configuration (Optional)
 ### work_dir
 Configures the working directory for temporary CRL downloads and for disk based persistent CRLs
+
+With `storage_type disk` every revocation configuration stores its CRLs in its own subdirectory (named after a hash of the configuration), so they survive restarts.
+When the configuration changes, a new subdirectory is created. Subdirectories that no active configuration uses any more are removed automatically, first a few minutes after startup and then once a day.
+Leftovers of interrupted CRL updates are removed at startup.
+
+A `work_dir` must not be shared by several Caddy instances: the subdirectories of the other instances would look unused and be removed.
 ### storage_type
 Configures how to store CRLs locally
 Supported Values:
