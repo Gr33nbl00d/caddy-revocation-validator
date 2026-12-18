@@ -66,6 +66,25 @@ func NewCertificateChains(verifiedChains [][]*x509.Certificate, trustedSignerCer
 	return chains
 }
 
+// NewIssuerCertificateChains is like NewCertificateChains, but leaves out the first certificate
+// of each verified chain, which is the client certificate itself.
+//
+// Use it where the chains are candidates for an issuer or signer, for example of a CRL. The
+// client certificate must never be such a candidate, because its owner has the private key and
+// could sign a forged CRL with it. Every other certificate of a verified chain has been proven
+// to be an issuer by the chain verification (it signed the certificate below it), so no
+// further CA checks are needed. That also keeps old CAs without basic constraints or key usage
+// working.
+func NewIssuerCertificateChains(verifiedChains [][]*x509.Certificate, trustedSignerCerts []*x509.Certificate) *CertificateChains {
+	issuerChains := make([][]*x509.Certificate, 0, len(verifiedChains))
+	for _, verifiedChain := range verifiedChains {
+		if len(verifiedChain) > 1 {
+			issuerChains = append(issuerChains, verifiedChain[1:])
+		}
+	}
+	return NewCertificateChains(issuerChains, trustedSignerCerts)
+}
+
 func NewCertificateChainsFromEntry(chainEntry *CertificateChainEntry) *CertificateChains {
 	chains := &CertificateChains{
 		CertificateChainList: make([]CertificateChain, 0),
@@ -79,23 +98,45 @@ func NewCertificateChainsFromEntry(chainEntry *CertificateChainEntry) *Certifica
 }
 
 // FindCertificateIssuerCandidates Implementation according to rfc5280 section 5.2.1
+//
+// The Authority Key Identifier narrows down which key signed, but a candidate must always also
+// have issuer as its subject name (RFC 5280 section 6.1.3). Otherwise a CRL or certificate could
+// name one issuer and point its key identifier at any other certificate in the chains.
 func FindCertificateIssuerCandidates(issuer *pkix.RDNSequence, extensions *[]pkix.Extension, algorithmID x509.PublicKeyAlgorithm, chains *CertificateChains) ([]*CertificateChainEntry, error) {
 	keyIdentifierExtension := extensionsupport.FindExtension(extensionsupport.OidCertExtAuthorityKeyId, extensions)
 	if keyIdentifierExtension == nil {
 		return findCertificateCandidatesByIssuerAndAlgorithm(issuer, algorithmID, chains)
+	}
+	authorityKeyIdentifier, err := parseKeyIdentifierFromExtension(keyIdentifierExtension)
+	if err != nil {
+		return nil, err
+	}
+	var candidates []*CertificateChainEntry
+	if authorityKeyIdentifier.AuthorityCertSerialNumber != nil {
+		candidates, err = findCertificateBySerialAndIssuer(authorityKeyIdentifier, chains)
+	} else if authorityKeyIdentifier.KeyIdentifier != nil {
+		candidates, err = findCertificateCandidatesFromKeyIdentifier(chains, authorityKeyIdentifier)
 	} else {
-		authorityKeyIdentifier, err := parseKeyIdentifierFromExtension(keyIdentifierExtension)
+		return nil, errors.New("unsupported Authority Key Identifier combination")
+	}
+	if err != nil {
+		return nil, err
+	}
+	return filterCandidatesBySubject(issuer, candidates)
+}
+
+func filterCandidatesBySubject(issuer *pkix.RDNSequence, candidates []*CertificateChainEntry) ([]*CertificateChainEntry, error) {
+	filtered := make([]*CertificateChainEntry, 0, len(candidates))
+	for _, candidate := range candidates {
+		subject, err := asn1parser.ParseSubjectRDNSequence(candidate.Certificate)
 		if err != nil {
 			return nil, err
 		}
-		if authorityKeyIdentifier.AuthorityCertSerialNumber != nil && &authorityKeyIdentifier.AuthorityCertIssuer.Raw != nil {
-			return findCertificateBySerialAndIssuer(authorityKeyIdentifier, chains)
-		} else if authorityKeyIdentifier.KeyIdentifier != nil {
-			return findCertificateCandidatesFromKeyIdentifier(chains, authorityKeyIdentifier)
-		} else {
-			return nil, errors.New("unsupported Authority Key Identifier combination")
+		if subject.String() == issuer.String() {
+			filtered = append(filtered, candidate)
 		}
 	}
+	return filtered, nil
 }
 
 func findCertificateCandidatesFromKeyIdentifier(verifiedChains *CertificateChains, authorityKeyIdentifier *extensionsupport.AuthorityKeyIdentifier) ([]*CertificateChainEntry, error) {

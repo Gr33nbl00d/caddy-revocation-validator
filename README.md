@@ -245,6 +245,10 @@ These certificates will be used to verify CRL signature if the CRL signature cer
 If the signature cert is part of the client cert chain there is no need to configure a certificate here.
 PEM and DER encoding are both supported
 
+A CRL signature is accepted from a CA certificate of the client's chain (never the client certificate itself) or from one of these certificates.
+In both cases the certificate's subject must match the issuer named in the CRL.
+A signer whose key usage extension lacks `cRLSign` is still accepted, but a warning is logged.
+
 ### cdp_config
 Configures how CDP (Certificate Distribution Point Extension) entries in the client certificate are used
 

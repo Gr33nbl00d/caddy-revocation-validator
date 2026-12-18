@@ -27,7 +27,8 @@ func (c *CRLRevocationChecker) IsRevoked(clientCertificate *x509.Certificate, ve
 	var locations *core.CRLLocations
 
 	if len(clientCertificate.CRLDistributionPoints) > 0 {
-		chains := core.NewCertificateChains(verifiedChains, c.crlConfig.TrustedSignatureCerts)
+		// the client certificate itself must never count as a CRL signer
+		chains := core.NewIssuerCertificateChains(verifiedChains, c.crlConfig.TrustedSignatureCerts)
 		locations = &core.CRLLocations{CRLDistributionPoints: clientCertificate.CRLDistributionPoints}
 		added, err := c.crlRepository.AddCRL(locations, chains)
 		if err != nil {
