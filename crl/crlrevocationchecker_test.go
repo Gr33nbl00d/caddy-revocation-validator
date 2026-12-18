@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"github.com/gr33nbl00d/caddy-revocation-validator/config"
+	"github.com/gr33nbl00d/caddy-revocation-validator/crl/crlrepository"
+	"github.com/gr33nbl00d/caddy-revocation-validator/crl/crlstore"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
@@ -232,4 +234,38 @@ func TestProvisionDoesNotWaitForHangingCRLServer(t *testing.T) {
 	assert.Less(t, time.Since(start), time.Second, "Caddy must not wait for the network during startup")
 	_, err := checker.IsRevoked(pki.good, pki.chains(pki.good))
 	assert.ErrorContains(t, err, "predefined_crl_strict")
+}
+
+// newIdleChecker returns a checker with an empty repository and no background goroutines.
+func newIdleChecker(t *testing.T) *CRLRevocationChecker {
+	cfg := &config.CRLConfigParsed{UpdateIntervalParsed: time.Hour, CDPConfigParsed: &config.CDPConfigParsed{}, WorkDir: workDir(t)}
+	err, repository := crlrepository.NewCRLRepository(zap.NewNop(), cfg, crlstore.Map, "idle")
+	require.NoError(t, err)
+	return &CRLRevocationChecker{crlConfig: cfg, crlRepository: repository, logger: zap.NewNop()}
+}
+
+func TestUpdatesOfDifferentCheckersDoNotSkipEachOther(t *testing.T) {
+	a, b := newIdleChecker(t), newIdleChecker(t)
+
+	a.updateCRLs(false)
+
+	assert.True(t, a.updateWasRecentlyFinished())
+	assert.False(t, b.updateWasRecentlyFinished(), "an update of another configuration must not make this one skip")
+}
+
+func TestUpdatesOfDifferentCheckersDoNotBlockEachOther(t *testing.T) {
+	a, b := newIdleChecker(t), newIdleChecker(t)
+	a.updateMutex.Lock() // as if a long download of a is running
+	defer a.updateMutex.Unlock()
+
+	done := make(chan struct{})
+	go func() {
+		b.updateCRLs(true)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the update of one configuration waited for another one")
+	}
 }
