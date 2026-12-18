@@ -347,6 +347,11 @@ Fix each one in its own change, with tests.
 ## 10. Test map
 | Package | Tests | Notes |
 |---|---|---|
+| `integration` | yes | real Caddy, started in-process, with an HTTPS server that requires client certificates, a local OCSP responder and CRL server. Covers predefined and CDP CRLs (memory/disk), CDP fallback URL, all strict modes, OCSP caching, `prefer_*` order, the predefined CRL retry, `disabled`, and the Caddyfile path. Skipped with `-short` |
+| `crl` (edge cases) | yes | `crledgecases_test.go`: concurrent handshakes download a CDP CRL once, `fetch_background`, regular updates, retry after server errors, a CDP that serves no CRL, only unsupported CDP schemes |
+| `crl/crlrepository` (edge cases) | yes | `crledgecases_test.go`: 20000-entry CRL (map and leveldb), empty, PEM, unknown critical/non-critical extensions, broken files |
+| `ocsp` (edge cases) | yes | `ocspedgecases_test.go`: unusable responses fall back to the next responder, error statuses, issuer missing from the chain, non-HTTP responders, answers for another CA |
+| root (config) | yes | `configparser_test.go`: every invalid value, defaults, config hash, `work_dir` validation |
 | `core/...` | yes | asn1, hashing, pemreader, signature strategies, chains |
 | `crl/crlloader` | yes | slow (~10 s) because of the retry delays |
 | `core/httpclient` | yes | local servers: slow but steady (not aborted), stalling, no response, 404, dripping with and without a cap, OCSP total timeout and size limit |

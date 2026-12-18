@@ -731,25 +731,6 @@ func (R *Repository) CheckLoadedAndFresh(identifier string) error {
 	return R.checkEntryLoadedAndFresh(identifier)
 }
 
-func (R *Repository) UpdateCRL(crlLocations *core.CRLLocations, chains *core.CertificateChains) error {
-	loader, err := R.crlLoaderFactory.CreatePreferredCrlLoader(crlLocations, R.logger)
-	if err != nil {
-		return err
-	}
-	identifier, err := loader.GetCRLLocationIdentifier()
-	if err != nil {
-		return fmt.Errorf("could not calculate crl location identifier: %v", err)
-	}
-	entry := R.getEntrySync(identifier)
-	if entry != nil {
-		err := R.updateCrlEntry(entry, chains)
-		if err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 func (R *Repository) Close() {
 	R.crlRepositoryLock.Lock()
 	defer R.crlRepositoryLock.Unlock()

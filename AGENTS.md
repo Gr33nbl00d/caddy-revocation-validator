@@ -27,6 +27,9 @@ go build ./...
 go test ./...                                    # full suite, about 20s (crlloader tests use retry delays)
 go test ./crl/crlstore/... -run TestLevelDb -v   # single package / test
 go test ./... -covermode=atomic -coverprofile=coverage.out
+go test ./... -coverpkg=./... -coverprofile=coverage.out   # coverage including what the integration test reaches
+go test ./integration -v                       # integration tests with a real Caddy (about 10s)
+go test -short ./...                           # skips the integration tests and the large CRL test
 go vet ./...   # currently reports 3 pre-existing "unkeyed fields" warnings in configparser.go
 ```
 
@@ -53,6 +56,7 @@ with retries because Windows holds file locks.
 | `crl/crlstore/` | Storage backends: `map` (memory) and `leveldb` (disk) |
 | `core/` | Shared types, issuer-candidate lookup (RFC 5280 AKI/SKI), ASN.1, hashing, signature verify |
 | `testdata/`, `testhelper/` | CRL/cert fixtures and helpers to locate them |
+| `integration/` | Integration tests: real Caddy with mTLS, local OCSP responder and CRL server (`pki_test.go`, `caddy_test.go`) |
 
 ## Rules
 
@@ -85,6 +89,9 @@ Follow `../caddy/AGENTS.md` (Go idioms and Caddy module patterns):
   answer. The zero value (undetermined) makes the caller fall back to the next method.
 - Put fixtures in `testdata/` and resolve their paths through `testhelper`. Don't use absolute paths.
 - Tests must not need network access. Use `httptest.Server` for URL/OCSP tests.
+- A behavior change that a user would notice (allowed vs. denied connection) gets a scenario in
+  `integration/revocation_test.go` as well, using the `pki` helper (OCSP responder and CRL server)
+  and `startCaddy` or `startCaddyfile`.
 
 ### Keep config surfaces in sync
 A config option exists in **four** places. Change all of them together:
