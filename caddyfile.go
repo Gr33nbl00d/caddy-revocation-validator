@@ -78,7 +78,11 @@ func parseCaddyfileOCSPConfig(d *caddyfile.Dispenser) (*config.OCSPConfig, error
 			if !d.NextArg() {
 				return nil, d.ArgErr()
 			}
-			ocspConfig.OCSPAIAStrict = false
+			strict, err := strconv.ParseBool(d.Val())
+			if err != nil {
+				return nil, d.Errf("invalid value for ocsp_aia_strict, expected true or false: %s", d.Val())
+			}
+			ocspConfig.OCSPAIAStrict = strict
 		default:
 			return nil, d.Errf("unknown subdirective for the ocsp config in the revocation verifier: %s", d.Val())
 		}
