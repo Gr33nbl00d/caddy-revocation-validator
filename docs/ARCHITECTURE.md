@@ -199,9 +199,10 @@ Repository (crl/crlrepository)          map[locationID]*Entry, each Entry has it
   the same CDP wait for it.
 - `fetch_background`: an empty entry is registered, and `go updateCRLs(true)` loads it. Until that
   finishes the entry is not `Loaded`, so it isn't used in lookups.
-- If `AddCRL` fails (no HTTP CDP, download error, or a bad signature in `verify` mode), it logs a
+- If `AddCRL` fails (no HTTP CDP, for example only `ldap://` URLs, a download error, or a bad signature in `verify` mode), it logs a
   warning and the handshake continues. Only `crl_cdp_strict` turns this into a deny (next point).
-- `crl_cdp_strict`: if the cert has a CDP and that CDP's entry is not `Loaded` → error (deny).
+- `crl_cdp_strict`: if the cert has a CDP and that CDP's entry is not `Loaded`, or none of its URLs is
+  supported, → error (deny). Without strict mode such a CDP CRL simply can't decide.
 
 ### 6.4 Streaming reader (`crl/crlreader/streamingcrlfilereader.go`)
 - Detects PEM or DER (`hashingcrlreaderfactory.go`, `core/pemreader`) and reads ASN.1 tag by tag
@@ -337,6 +338,7 @@ Fix each one in its own change, with tests.
 | 10 | Config | **Fixed** (branch `bugfixes`): `trusted_*_certs_files` accept DER and PEM, and every certificate of a PEM bundle is used. Before, only PEM worked, only the first certificate of a bundle was loaded, and a file starting with another PEM block (such as a key) failed. | `configparser.go` `parseCertsFromFile` |
 | 11 | Lifecycle | **Fixed** (branch `bugfixes`): closed CRL entries and released checkers are removed from their maps instead of being set to `nil`, and a checker is unregistered even if its cleanup fails. The update goroutine leak is fixed too. An update that is already running when `Cleanup` is called finishes in the background, by design, so a reload isn't blocked. | `RevocationCheckerRepository.go`, `crlrepository.go` |
 | 12 | Updates | **Fixed** (branch `bugfixes`): the update mutex and the time of the last update used to be package globals shared by all configurations, so one configuration's update could make another skip its own or wait for it. They now belong to each CRL checker. | `crl/crlrevocationchecker.go` |
+| 17 | CRL | **Fixed** (branch `bugfixes`): a client certificate whose CDP only has unsupported URLs (for example `ldap://`, as Microsoft AD CS issues by default) was denied even without `crl_cdp_strict`, because the lookup returned "no suitable crl loader found" as an error. Now such a CDP CRL just can't decide, and only strict mode denies. Found by `TestCDPWithOnlyUnsupportedSchemes`. | `crlrepository.IsRevoked` |
 | 13 | Storage | **Fixed** (branch `bugfixes`): directories of configurations that are no longer used are removed 5 minutes after startup and then daily (§6.6). Leftover temporary databases inside a configuration directory are removed at startup too. Before, the startup cleanup only looked directly in `work_dir` and never found them, although the log promised it. | `storagecleanup.go`, `crlstore.DeleteLeftoverTempEntries` |
 | 16 | CRL deadlock | **Fixed** (branch `bugfixes`): `AddCRL` held the entry's write lock while calling `tryUpdateSignatureCertFromChain`, which locks it again. After a CRL update failed signature verification (for example after a CA key rollover), the next handshake with that CDP hung forever, and so did every later lookup of that CRL. Now the flag is read under a short read lock, and the signer repair from §6.5 works (`crlsignerrollover_test.go`). | `crlrepository.AddCRL` |
 | 15 | CRL security | **Fixed** (branch `bugfixes`): the client certificate no longer counts as a CRL signer candidate, and a candidate's subject must equal the CRL issuer. `IsCA`/`cRLSign` are intentionally not required (§6.5). | `core.NewIssuerCertificateChains`, `core.FindCertificateIssuerCandidates` |
