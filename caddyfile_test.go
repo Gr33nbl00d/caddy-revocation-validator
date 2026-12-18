@@ -135,3 +135,42 @@ func TestCaddyfileTimeoutOptions(t *testing.T) {
 	assert.Equal(t, "15m", validator.CRLConfig.DownloadMaxDuration)
 	assert.Equal(t, "3s", validator.OCSPConfig.RequestTimeout)
 }
+
+func TestCaddyfileCDPConfigRejectsUnknownOptions(t *testing.T) {
+	tests := []struct {
+		name  string
+		input string
+	}{
+		{"typo", `revocation {
+			crl_config {
+				cdp_config {
+					crl_cdp_strickt true
+				}
+			}
+		}`},
+		{"option of another block", `revocation {
+			crl_config {
+				cdp_config {
+					crl_url http://example/ca.crl
+				}
+			}
+		}`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := unmarshal(t, tt.input)
+			assert.ErrorContains(t, err, "unknown subdirective for the cdp config")
+		})
+	}
+}
+
+func TestCaddyfileCDPStrictInvalidValue(t *testing.T) {
+	_, err := unmarshal(t, `revocation {
+		crl_config {
+			cdp_config {
+				crl_cdp_strict yes-please
+			}
+		}
+	}`)
+	assert.ErrorContains(t, err, "invalid value for crl_cdp_strict")
+}
