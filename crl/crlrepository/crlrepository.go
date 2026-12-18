@@ -101,10 +101,12 @@ func (R *Repository) AddCRL(crlLocations *core.CRLLocations, chains *core.Certif
 		}
 	}
 
-	entry.entryLock.Lock()
-	defer entry.entryLock.Unlock()
-	if entry.LastUpdateSignatureVerifyFailed {
-		//check if the chain contains a new valid signing cert
+	entry.entryLock.RLock()
+	signatureVerifyFailed := entry.LastUpdateSignatureVerifyFailed
+	entry.entryLock.RUnlock()
+	if signatureVerifyFailed {
+		// check if the chain contains a new valid signing cert; tryUpdateSignatureCertFromChain
+		// takes the entry lock itself, so it must not be held here (mutexes are not reentrant)
 		R.tryUpdateSignatureCertFromChain(entry, chains)
 	}
 	return crlAdded, nil
