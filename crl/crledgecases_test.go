@@ -184,14 +184,16 @@ func TestRegularUpdateLoadsNewRevocations(t *testing.T) {
 func TestPredefinedCRLRetryAfterServerErrors(t *testing.T) {
 	pki := newTestPKI(t)
 	server := newCRLServer(t, pki, testRevokedSerial)
-	server.failures.Store(5) // the whole first attempt (5 internal retries) fails
+	// the first attempt and the immediate first regular update (5 internal retries each) fail, so
+	// only the retry of predefined CRLs can load it
+	server.failures.Store(10)
 	cfg := newConfig(t, pki, "", true)
 	cfg.CRLFiles = nil
 	cfg.CRLUrls = []string{server.URL}
 	checker := provision(t, cfg)
 
 	waitUntilLoaded(t, checker, pki)
-	assert.GreaterOrEqual(t, server.requests.Load(), int32(6), "loaded by the retry after the first attempt failed")
+	assert.GreaterOrEqual(t, server.requests.Load(), int32(11), "loaded by the retry after the first attempts failed")
 	status, err := checker.IsRevoked(pki.revoked, pki.chains(pki.revoked))
 	require.NoError(t, err)
 	assert.True(t, status.Revoked)

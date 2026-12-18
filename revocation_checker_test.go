@@ -119,3 +119,21 @@ func TestVerifyClientCertificateSkipsMethodThatIsNotProvisioned(t *testing.T) {
 func testChains() [][]*x509.Certificate {
 	return [][]*x509.Certificate{{{SerialNumber: big.NewInt(1)}}}
 }
+
+func TestModeEnablesMethods(t *testing.T) {
+	tests := []struct {
+		mode      config.RevocationCheckMode
+		ocsp, crl bool
+	}{
+		{config.RevocationCheckModePreferOCSP, true, true},
+		{config.RevocationCheckModePreferCRL, true, true},
+		{config.RevocationCheckModeOCSPOnly, true, false},
+		{config.RevocationCheckModeCRLOnly, false, true},
+		{config.RevocationCheckModeDisabled, false, false},
+	}
+	for _, tt := range tests {
+		parsed := &ParsedRevocationConfig{ModeParsed: tt.mode}
+		assert.Equal(t, tt.ocsp, parsed.IsOCSPCheckingEnabled(), "ocsp, mode %d", tt.mode)
+		assert.Equal(t, tt.crl, parsed.IsCRLCheckingEnabled(), "crl, mode %d", tt.mode)
+	}
+}
