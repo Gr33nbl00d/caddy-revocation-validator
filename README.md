@@ -134,6 +134,8 @@ client_auth {
 				  "crl_files" : ["./customcrls/custom.crl.pem"],
 				  "crl_urls" : ["http://myserver/custom.crl.pem"],
 				  "trusted_signature_certs_files" :["./certificates/customcacert.pem"],
+				  "predefined_crl_strict" : true,
+				  "predefined_crl_retry_interval" : "10s",
 				  "cdp_config": {
 					"crl_fetch_mode" : "fetch_actively",
 					"crl_cdp_strict" : true
@@ -257,6 +259,29 @@ PEM and DER encoding are both supported
 A CRL signature is accepted from a CA certificate of the client's chain (never the client certificate itself) or from one of these certificates.
 In both cases the certificate's subject must match the issuer named in the CRL.
 A signer whose key usage extension lacks `cRLSign` is still accepted, but a warning is logged.
+
+### predefined_crl_strict
+Configures if connections are denied while a CRL from `crl_urls` or `crl_files` is not loaded or has expired (Optional) (Default: true)
+
+A predefined CRL that can't be loaded during startup, for example because the network is not up yet after a reboot or the file is missing, does **not** stop Caddy from starting.
+A warning is logged and the CRL is retried every `predefined_crl_retry_interval` until it loads.
+>true
+>
+> Description: Until every predefined CRL is loaded (and while one of them has expired, see [CRL freshness](#crl-freshness)), client certificates are denied when the CRL check runs.
+> Predefined CRLs apply to all client certificates, so no certificate can be checked completely without them.
+
+>false
+>
+> Description: A predefined CRL that is not loaded or has expired gives no answer. In `prefer_*` modes OCSP is tried instead; otherwise the connection is allowed and a warning is logged.
+
+Like the other strict options this only applies when the CRL check runs: in `prefer_ocsp` mode a definite OCSP answer skips the CRL check.
+Note that the default (`true`) differs from `crl_cdp_strict` (`false`).
+
+Errors in the configuration itself, such as an invalid URL, still stop Caddy from starting (or reject a reload, keeping the old configuration running).
+
+### predefined_crl_retry_interval
+How often a CRL from `crl_urls` or `crl_files` that is not loaded yet is retried (Optional) (Default: 10s)
+Valid time units are “ns”, “us” (or “µs”), “ms”, “s”, “m”, “h”. Once loaded, the CRL is updated every `update_interval` like all other CRLs.
 
 ### cdp_config
 Configures how CDP (Certificate Distribution Point Extension) entries in the client certificate are used

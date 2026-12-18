@@ -58,18 +58,42 @@ func NewCRLRepository(logger *zap.Logger, crlConfig *config.CRLConfigParsed, sto
 	return nil, &repository
 }
 
-func (R *Repository) AddCRL(crlLocations *core.CRLLocations, chains *core.CertificateChains) (bool, error) {
+// RegisterCRL adds an entry for the CRL at crlLocations if there is none yet, without loading it.
+// It returns the entry's identifier and whether the entry was added.
+func (R *Repository) RegisterCRL(crlLocations *core.CRLLocations, chains *core.CertificateChains) (string, bool, error) {
 	loader, err := R.crlLoaderFactory.CreatePreferredCrlLoader(crlLocations, R.logger)
 	if err != nil {
-		return false, err
+		return "", false, err
 	}
 	identifier, err := loader.GetCRLLocationIdentifier()
 	if err != nil {
-		return false, fmt.Errorf("could not calculate crl location identifier: %v", err)
+		return "", false, fmt.Errorf("could not calculate crl location identifier: %v", err)
 	}
 	entry, crlAdded, err := R.getOrAddEntry(identifier, loader, chains)
 	if err != nil {
+		return "", false, err
+	}
+	if crlAdded {
+		// store the locations right away, so that every later load or update can find them,
+		// no matter which path loads the CRL first
+		entry.entryLock.Lock()
+		err = entry.CRLStore.UpdateCRLLocations(crlLocations)
+		entry.entryLock.Unlock()
+		if err != nil {
+			return "", false, err
+		}
+	}
+	return identifier, crlAdded, nil
+}
+
+func (R *Repository) AddCRL(crlLocations *core.CRLLocations, chains *core.CertificateChains) (bool, error) {
+	identifier, crlAdded, err := R.RegisterCRL(crlLocations, chains)
+	if err != nil {
 		return false, err
+	}
+	entry := R.getEntrySync(identifier)
+	if entry == nil {
+		return false, errors.New("crl entry was removed while it was added")
 	}
 	if R.crlConfig.CDPConfigParsed.CRLFetchModeParsed == config.CRLFetchModeActively {
 		if R.isEntryLoaded(entry) == false {
@@ -131,17 +155,54 @@ func (R *Repository) tryUpdateSignatureCertFromChain(entry *Entry, chains *core.
 	}
 }
 
+// loadCRL downloads and reads the CRL of entry. The caller must hold the entry's write lock.
 func (R *Repository) loadCRL(entry *Entry, chains *core.CertificateChains) (err error) {
-	R.logger.Debug("loading crl", zap.String("crl", entry.CRLLoader.GetDescription()))
-	tempFileName, err := R.createTempFile()
+	tempFileName, err := R.downloadCRL(entry)
 	if err != nil {
 		return err
 	}
 	defer utils.CloseWithErrorHandling(func() error { return os.Remove(tempFileName) })
-	err = entry.CRLLoader.LoadCRL(tempFileName)
+	return R.readDownloadedCRL(entry, chains, tempFileName)
+}
+
+// loadCRLDetached loads the CRL of entry if it is not loaded yet. Unlike loadCRL it holds the
+// entry lock only while reading, not while downloading, so handshakes are not blocked by a slow
+// or unreachable CRL server. Used for background loads and retries.
+func (R *Repository) loadCRLDetached(entry *Entry, chains *core.CertificateChains) error {
+	if R.isEntryLoaded(entry) {
+		return nil
+	}
+	tempFileName, err := R.downloadCRL(entry)
 	if err != nil {
 		return err
 	}
+	defer utils.CloseWithErrorHandling(func() error { return os.Remove(tempFileName) })
+	entry.entryLock.Lock()
+	defer entry.entryLock.Unlock()
+	if entry.Loaded || entry.CRLStore == nil {
+		return nil
+	}
+	return R.readDownloadedCRL(entry, chains, tempFileName)
+}
+
+// downloadCRL fetches the CRL of entry into a new temporary file and returns its name.
+func (R *Repository) downloadCRL(entry *Entry) (string, error) {
+	R.logger.Debug("loading crl", zap.String("crl", entry.CRLLoader.GetDescription()))
+	tempFileName, err := R.createTempFile()
+	if err != nil {
+		return "", err
+	}
+	err = entry.CRLLoader.LoadCRL(tempFileName)
+	if err != nil {
+		utils.CloseWithErrorHandling(func() error { return os.Remove(tempFileName) })
+		return "", err
+	}
+	return tempFileName, nil
+}
+
+// readDownloadedCRL parses a downloaded CRL into the store of entry, verifies its signature and
+// marks the entry as loaded. The caller must hold the entry's write lock.
+func (R *Repository) readDownloadedCRL(entry *Entry, chains *core.CertificateChains, tempFileName string) error {
 	var processor = crlstore.CRLPersisterProcessor{CRLStore: entry.CRLStore}
 	result, err := R.crlReader.ReadCRL(processor, tempFileName)
 	if err != nil {
@@ -361,7 +422,7 @@ func (R *Repository) updateCRL(identifier string) error {
 	if entry != nil {
 		R.logger.Debug("updating crl from " + entry.CRLLoader.GetDescription())
 		if R.isEntryLoaded(entry) == false {
-			return R.loadCRL(entry, entry.Chains)
+			return R.loadCRLDetached(entry, R.entryChains(entry))
 		} else {
 			return R.updateCrlEntry(entry, nil)
 		}
@@ -630,6 +691,37 @@ func (R *Repository) loadActively(entry *Entry, chains *core.CertificateChains, 
 	return nil
 }
 
+func (R *Repository) entryChains(entry *Entry) *core.CertificateChains {
+	entry.entryLock.RLock()
+	defer entry.entryLock.RUnlock()
+	return entry.Chains
+}
+
+// LoadOrUpdateCRL loads the CRL with the given identifier if it is not loaded yet, or updates
+// it if it is (for example from persistent storage). The download does not block handshakes.
+func (R *Repository) LoadOrUpdateCRL(identifier string, chains *core.CertificateChains) error {
+	entry := R.getEntrySync(identifier)
+	if entry == nil {
+		return errCRLNotLoaded
+	}
+	if !R.isEntryLoaded(entry) {
+		return R.loadCRLDetached(entry, chains)
+	}
+	return R.updateCrlEntry(entry, chains)
+}
+
+// IsLoaded reports whether the CRL with the given identifier is loaded.
+func (R *Repository) IsLoaded(identifier string) bool {
+	entry := R.getEntrySync(identifier)
+	return entry != nil && R.isEntryLoaded(entry)
+}
+
+// CheckLoadedAndFresh returns an error if the CRL with the given identifier is not loaded or
+// not fresh (see checkCRLFreshness).
+func (R *Repository) CheckLoadedAndFresh(identifier string) error {
+	return R.checkEntryLoadedAndFresh(identifier)
+}
+
 func (R *Repository) UpdateCRL(crlLocations *core.CRLLocations, chains *core.CertificateChains) error {
 	loader, err := R.crlLoaderFactory.CreatePreferredCrlLoader(crlLocations, R.logger)
 	if err != nil {
@@ -653,13 +745,17 @@ func (R *Repository) Close() {
 	R.crlRepositoryLock.Lock()
 	defer R.crlRepositoryLock.Unlock()
 	for id, entry := range R.crlRepository {
-		R.closeRepositoryEntry(entry, id)
+		if entry != nil {
+			R.closeRepositoryEntry(entry, id)
+		}
 	}
 }
 
 func (R *Repository) closeRepositoryEntry(entry *Entry, id string) {
 	entry.entryLock.Lock()
 	defer entry.entryLock.Unlock()
-	entry.CRLStore.Close()
+	if entry.CRLStore != nil {
+		entry.CRLStore.Close()
+	}
 	R.crlRepository[id] = nil
 }

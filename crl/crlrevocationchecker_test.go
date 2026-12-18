@@ -1,0 +1,201 @@
+package crl
+
+import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"math/big"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/gr33nbl00d/caddy-revocation-validator/config"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
+)
+
+const testRevokedSerial = 666
+
+type testPKI struct {
+	ca      *x509.Certificate
+	caKey   *ecdsa.PrivateKey
+	good    *x509.Certificate
+	revoked *x509.Certificate
+}
+
+func newTestPKI(t *testing.T) *testPKI {
+	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	caTemplate := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "Predefined CRL Test CA"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(time.Hour),
+		IsCA:                  true,
+		BasicConstraintsValid: true,
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, caTemplate, caTemplate, caKey.Public(), caKey)
+	require.NoError(t, err)
+	ca, err := x509.ParseCertificate(der)
+	require.NoError(t, err)
+	pki := &testPKI{ca: ca, caKey: caKey}
+	pki.good = pki.newClient(t, 42)
+	pki.revoked = pki.newClient(t, testRevokedSerial)
+	return pki
+}
+
+func (p *testPKI) newClient(t *testing.T, serial int64) *x509.Certificate {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(serial),
+		Subject:      pkix.Name{CommonName: "client"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, p.ca, key.Public(), p.caKey)
+	require.NoError(t, err)
+	cert, err := x509.ParseCertificate(der)
+	require.NoError(t, err)
+	return cert
+}
+
+// writeCRL writes a fresh CRL of the CA that revokes testRevokedSerial.
+func (p *testPKI) writeCRL(t *testing.T, path string) {
+	der, err := x509.CreateRevocationList(rand.Reader, &x509.RevocationList{
+		Number:     big.NewInt(1),
+		ThisUpdate: time.Now().Add(-time.Minute),
+		NextUpdate: time.Now().Add(time.Hour),
+		RevokedCertificateEntries: []x509.RevocationListEntry{
+			{SerialNumber: big.NewInt(testRevokedSerial), RevocationTime: time.Now().Add(-time.Minute)},
+		},
+	}, p.ca, p.caKey)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(path, der, 0600))
+}
+
+func (p *testPKI) chains(cert *x509.Certificate) [][]*x509.Certificate {
+	return [][]*x509.Certificate{{cert, p.ca}}
+}
+
+func newConfig(t *testing.T, pki *testPKI, crlFile string, strict bool) *config.CRLConfigParsed {
+	return &config.CRLConfigParsed{
+		SignatureValidationModeParsed: config.SignatureValidationModeVerify,
+		StorageTypeParsed:             config.Memory,
+		TrustedSignatureCerts:         []*x509.Certificate{pki.ca},
+		UpdateIntervalParsed:          time.Hour,
+		CDPConfigParsed:               &config.CDPConfigParsed{CRLFetchModeParsed: config.CRLFetchModeActively},
+		WorkDir:                       workDir(t),
+		CRLFiles:                      []string{crlFile},
+		PredefinedCRLStrict:           strict,
+		PredefinedCRLRetryInterval:    50 * time.Millisecond,
+	}
+}
+
+func provision(t *testing.T, cfg *config.CRLConfigParsed) *CRLRevocationChecker {
+	checker := &CRLRevocationChecker{}
+	require.NoError(t, checker.Provision(cfg, zap.NewNop(), "test"))
+	t.Cleanup(func() { _ = checker.Cleanup() })
+	return checker
+}
+
+func TestPredefinedCRLLoadedAtStartup(t *testing.T) {
+	pki := newTestPKI(t)
+	crlFile := filepath.Join(t.TempDir(), "ca.crl")
+	pki.writeCRL(t, crlFile)
+	checker := provision(t, newConfig(t, pki, crlFile, true))
+
+	good, err := checker.IsRevoked(pki.good, pki.chains(pki.good))
+	require.NoError(t, err)
+	assert.False(t, good.Revoked)
+	assert.True(t, good.Determined)
+
+	revoked, err := checker.IsRevoked(pki.revoked, pki.chains(pki.revoked))
+	require.NoError(t, err)
+	assert.True(t, revoked.Revoked)
+}
+
+func TestPredefinedCRLWithFetchBackground(t *testing.T) {
+	// crl_fetch_mode is a CDP setting; it used to make provisioning of predefined CRLs fail
+	pki := newTestPKI(t)
+	crlFile := filepath.Join(t.TempDir(), "ca.crl")
+	pki.writeCRL(t, crlFile)
+	cfg := newConfig(t, pki, crlFile, true)
+	cfg.CDPConfigParsed.CRLFetchModeParsed = config.CRLFetchModeBackground
+	checker := provision(t, cfg)
+
+	status, err := checker.IsRevoked(pki.good, pki.chains(pki.good))
+	require.NoError(t, err)
+	assert.True(t, status.Determined)
+}
+
+func TestMissingPredefinedCRLDoesNotFailStartupAndIsRetried(t *testing.T) {
+	pki := newTestPKI(t)
+	crlFile := filepath.Join(t.TempDir(), "ca.crl") // does not exist yet, like a server before the network is up
+	checker := provision(t, newConfig(t, pki, crlFile, true))
+
+	_, err := checker.IsRevoked(pki.good, pki.chains(pki.good))
+	assert.ErrorContains(t, err, "predefined_crl_strict", "strict mode denies until the CRL is loaded")
+
+	pki.writeCRL(t, crlFile)
+	require.Eventually(t, func() bool {
+		_, err := checker.IsRevoked(pki.good, pki.chains(pki.good))
+		return err == nil
+	}, 20*time.Second, 50*time.Millisecond, "the retry loads the CRL once it is available")
+
+	status, err := checker.IsRevoked(pki.revoked, pki.chains(pki.revoked))
+	require.NoError(t, err)
+	assert.True(t, status.Revoked)
+}
+
+func TestMissingPredefinedCRLNonStrictIsUndetermined(t *testing.T) {
+	pki := newTestPKI(t)
+	crlFile := filepath.Join(t.TempDir(), "missing.crl")
+	checker := provision(t, newConfig(t, pki, crlFile, false))
+
+	status, err := checker.IsRevoked(pki.good, pki.chains(pki.good))
+
+	require.NoError(t, err)
+	assert.False(t, status.Revoked)
+	assert.False(t, status.Determined)
+}
+
+func TestInvalidPredefinedCRLURLFailsProvisioning(t *testing.T) {
+	pki := newTestPKI(t)
+	cfg := newConfig(t, pki, filepath.Join(t.TempDir(), "unused.crl"), true)
+	cfg.CRLFiles = nil
+	cfg.CRLUrls = []string{"http://%zz/invalid"}
+	checker := &CRLRevocationChecker{}
+
+	err := checker.Provision(cfg, zap.NewNop(), "test")
+
+	assert.Error(t, err, "an invalid url is a config error and can't fix itself by waiting")
+	assert.NoError(t, checker.Cleanup())
+}
+
+func TestCleanupStopsRetryAndIsIdempotent(t *testing.T) {
+	pki := newTestPKI(t)
+	checker := &CRLRevocationChecker{}
+	require.NoError(t, checker.Provision(newConfig(t, pki, filepath.Join(t.TempDir(), "missing.crl"), true), zap.NewNop(), "test"))
+
+	assert.NoError(t, checker.Cleanup())
+	assert.NoError(t, checker.Cleanup())
+	time.Sleep(200 * time.Millisecond) // the retry goroutine must not panic on the closed repository
+}
+
+// workDir returns a temporary directory that is removed once a CRL download still running in
+// the background (the update ticker starts one right away) has finished writing into it.
+func workDir(t *testing.T) string {
+	dir, err := os.MkdirTemp("", "crl-test-")
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		assert.Eventually(t, func() bool { return os.RemoveAll(dir) == nil }, 30*time.Second, 50*time.Millisecond)
+	})
+	return dir
+}

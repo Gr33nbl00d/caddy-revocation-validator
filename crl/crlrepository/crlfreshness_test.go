@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gr33nbl00d/caddy-revocation-validator/config"
 	"github.com/gr33nbl00d/caddy-revocation-validator/core"
 	"github.com/gr33nbl00d/caddy-revocation-validator/crl/crlreader"
 	"github.com/stretchr/testify/assert"
@@ -135,4 +136,17 @@ func TestUpdateRejectsOlderCRL(t *testing.T) {
 	metaInfo, err = entry.CRLStore.GetCRLMetaInfo()
 	require.NoError(t, err)
 	assert.True(t, metaInfo.ThisUpdate.Equal(newer))
+}
+
+func TestBackgroundLoadedCRLCanBeUpdated(t *testing.T) {
+	// a CRL first loaded by the background path used to have no stored locations,
+	// so every later update failed
+	repo := newTestRepository(t)
+	repo.crlConfig.CDPConfigParsed.CRLFetchModeParsed = config.CRLFetchModeBackground
+	_, err := repo.AddCRL(&core.CRLLocations{CRLDistributionPoints: []string{"http://example/test.crl"}}, nil)
+	require.NoError(t, err)
+
+	require.NoError(t, repo.updateCRL(testCRLIdentifier), "first load")
+	require.True(t, repo.IsLoaded(testCRLIdentifier))
+	assert.NoError(t, repo.updateCRL(testCRLIdentifier), "later update")
 }

@@ -120,8 +120,44 @@ func parseCRLConfig(crlConfig *config.CRLConfig) (*config.CRLConfigParsed, error
 		}
 	}
 
-	crlConfigParsed := &config.CRLConfigParsed{signatureValidationMode, storageType, trustedCrlSignatureCerts, updateInterval, cdpConfigParsed, crlConfig.WorkDir, crlConfig.CRLUrls, crlConfig.CRLFiles}
+	retryInterval, err := parsePredefinedCRLRetryInterval(crlConfig)
+	if err != nil {
+		return nil, err
+	}
+	predefinedCRLStrict := true
+	if crlConfig.PredefinedCRLStrict != nil {
+		predefinedCRLStrict = *crlConfig.PredefinedCRLStrict
+	}
+
+	crlConfigParsed := &config.CRLConfigParsed{
+		SignatureValidationModeParsed: signatureValidationMode,
+		StorageTypeParsed:             storageType,
+		TrustedSignatureCerts:         trustedCrlSignatureCerts,
+		UpdateIntervalParsed:          updateInterval,
+		CDPConfigParsed:               cdpConfigParsed,
+		WorkDir:                       crlConfig.WorkDir,
+		CRLUrls:                       crlConfig.CRLUrls,
+		CRLFiles:                      crlConfig.CRLFiles,
+		PredefinedCRLStrict:           predefinedCRLStrict,
+		PredefinedCRLRetryInterval:    retryInterval,
+	}
 	return crlConfigParsed, nil
+}
+
+const defaultPredefinedCRLRetryInterval = 10 * time.Second
+
+func parsePredefinedCRLRetryInterval(crlConfig *config.CRLConfig) (time.Duration, error) {
+	if len(crlConfig.PredefinedCRLRetryInterval) == 0 {
+		return defaultPredefinedCRLRetryInterval, nil
+	}
+	interval, err := time.ParseDuration(crlConfig.PredefinedCRLRetryInterval)
+	if err != nil {
+		return 0, fmt.Errorf("predefined_crl_retry_interval not recognized: %w", err)
+	}
+	if interval <= 0 {
+		return 0, fmt.Errorf("predefined_crl_retry_interval must be positive: %s", crlConfig.PredefinedCRLRetryInterval)
+	}
+	return interval, nil
 }
 
 func calculateConfigHash(ocspConfig *config.OCSPConfig, crlConfig *config.CRLConfig, mode string) (string, error) {

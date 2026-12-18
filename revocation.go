@@ -29,6 +29,8 @@ type CertRevocationValidator struct {
 	logger                 *zap.Logger
 	ctx                    caddy.Context
 	parsedRevocationConfig *ParsedRevocationConfig
+	// registered is true once Provision registered this module in RevocationCheckerRepositoryInstance
+	registered bool
 }
 
 func (c *CertRevocationValidator) CaddyModule() caddy.ModuleInfo {
@@ -58,7 +60,11 @@ func (c *CertRevocationValidator) Provision(ctx caddy.Context) error {
 		return err
 	}
 
-	RevocationCheckerRepositoryInstance.Provision(ctx, c.logger, c.parsedRevocationConfig)
+	err = RevocationCheckerRepositoryInstance.Provision(ctx, c.logger, c.parsedRevocationConfig)
+	if err != nil {
+		return fmt.Errorf("could not provision revocation checker: %w", err)
+	}
+	c.registered = true
 
 	c.logger.Info("finished provisioning of caddy revocation validator")
 	return nil
@@ -87,7 +93,13 @@ func validateConfig(c *ParsedRevocationConfig) error {
 	return nil
 }
 
+// Cleanup releases the shared revocation checker. Caddy also calls it after a failed Provision,
+// so it must only release what Provision registered.
 func (c *CertRevocationValidator) Cleanup() error {
+	if !c.registered || c.parsedRevocationConfig == nil {
+		return nil
+	}
+	c.registered = false
 	return RevocationCheckerRepositoryInstance.Cleanup(c.parsedRevocationConfig)
 }
 

@@ -38,6 +38,11 @@ func (c *RevocationChecker) Provision(ctx caddy.Context, logger *zap.Logger, rev
 		crlChecker := &crl.CRLRevocationChecker{}
 		err := crlChecker.Provision(revocationConfig.CRLConfigParsed, logger, revocationConfig.ConfigHash)
 		if err != nil {
+			// close what was opened so far, e.g. leveldb stores, so that a retry with the same
+			// config can open them again
+			if cleanupErr := crlChecker.Cleanup(); cleanupErr != nil {
+				logger.Warn("cleanup after failed crl provisioning failed", zap.Error(cleanupErr))
+			}
 			return err
 		}
 		c.crlRevocationChecker = crlChecker

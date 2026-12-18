@@ -149,6 +149,20 @@ func parseCaddyFileCrlConfigEntry(d *caddyfile.Dispenser, crlConfig *config.CRLC
 		}
 
 		crlConfig.TrustedSignatureCertsFiles = append(crlConfig.TrustedSignatureCertsFiles, d.Val())
+	case "predefined_crl_strict":
+		if !d.NextArg() {
+			return nil, d.ArgErr(), true
+		}
+		strict, err := strconv.ParseBool(d.Val())
+		if err != nil {
+			return nil, d.Errf("invalid value for predefined_crl_strict, expected true or false: %s", d.Val()), true
+		}
+		crlConfig.PredefinedCRLStrict = &strict
+	case "predefined_crl_retry_interval":
+		if !d.NextArg() {
+			return nil, d.ArgErr(), true
+		}
+		crlConfig.PredefinedCRLRetryInterval = d.Val()
 	default:
 		return nil, d.Errf("unknown subdirective for the crl config in the revocation verifier: %s", d.Val()), true
 	}
