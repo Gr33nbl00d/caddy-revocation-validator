@@ -23,9 +23,10 @@ type CRLRevocationChecker struct {
 	crlUpdateStop   chan struct{}
 	// predefinedCRLs holds the identifiers and descriptions of the CRLs from crl_urls and crl_files
 	predefinedCRLs []predefinedCRL
-	// retryStop stops the retry of predefined CRLs that could not be loaded
-	retryStop chan struct{}
-	stopOnce  sync.Once
+	// retryStop stops the background work (leftover removal and the predefined CRL watch)
+	retryStop  chan struct{}
+	stopOnce   sync.Once
+	configHash string
 	// updateMutex serializes the CRL updates and loads of this checker. It is per checker, so the
 	// updates of different configurations don't wait for or skip each other.
 	updateMutex sync.Mutex
@@ -88,12 +89,7 @@ func (c *CRLRevocationChecker) Provision(crlConfig *config.CRLConfigParsed, logg
 		return err
 	}
 	c.crlRepository = repository
-	c.crlRepository.DeleteTempFilesIfExist()
-	if storeType == crlstore.LevelDB {
-		// databases left behind by an interrupted update of this configuration; no update of
-		// this configuration runs yet, and a configuration directory belongs to one checker
-		crlstore.DeleteLeftoverTempEntries(filepath.Join(crlConfig.WorkDir, configHash), logger)
-	}
+	c.configHash = configHash
 
 	logger.Info("creating crl certificate chains")
 	chains := core.NewCertificateChains(nil, crlConfig.TrustedSignatureCerts)
@@ -109,10 +105,10 @@ func (c *CRLRevocationChecker) Provision(crlConfig *config.CRLConfigParsed, logg
 	if err != nil {
 		return err
 	}
-	if len(c.predefinedCRLs) > 0 {
-		// load in the background, so that Caddy never waits for the network during startup
-		c.startPredefinedCRLLoading(chains)
-	}
+	// everything with side effects (removing leftovers, loading CRLs) runs in the background, so
+	// that Caddy never waits for the network and "caddy validate" next to a running Caddy has
+	// nothing to wait for
+	c.startBackgroundWork(chains)
 
 	logger.Info("Initializing CRL update ticker")
 	c.initCRLUpdateTicker()
@@ -131,80 +127,129 @@ func (c *CRLRevocationChecker) registerPredefinedCRLs(locations []*core.CRLLocat
 	return nil
 }
 
-// loadPredefinedCRLs loads or updates every predefined CRL once and returns the ones that are
-// still not loaded.
-func (c *CRLRevocationChecker) loadPredefinedCRLs(chains *core.CertificateChains) []predefinedCRL {
-	// serialize with the regular CRL updates
-	c.updateMutex.Lock()
-	defer c.updateMutex.Unlock()
-	var pending []predefinedCRL
-	for _, predefined := range c.predefinedCRLs {
-		c.logger.Info("loading crl from location " + predefined.description)
-		err := c.crlRepository.LoadOrUpdateCRL(predefined.identifier, chains)
-		if c.crlRepository.IsLoaded(predefined.identifier) {
-			if err != nil {
-				// loaded before, e.g. from persistent storage; the regular update retries
-				c.logger.Warn("could not update predefined crl, using the stored version",
-					zap.String("crl", predefined.description), zap.Error(err))
-			}
-			continue
-		}
-		c.logger.Warn("predefined crl could not be loaded during startup, it is retried every "+c.crlConfig.PredefinedCRLRetryInterval.String(),
-			zap.String("crl", predefined.description),
-			zap.Bool("connections_denied_until_loaded", c.crlConfig.PredefinedCRLStrict),
-			zap.Error(err))
-		pending = append(pending, predefined)
-	}
-	return pending
-}
-
-// startPredefinedCRLLoading loads the predefined CRLs in the background. Those that fail are
-// retried every predefined_crl_retry_interval until all of them are loaded or the checker is
-// cleaned up.
-func (c *CRLRevocationChecker) startPredefinedCRLLoading(chains *core.CertificateChains) {
+// startBackgroundWork removes leftover temporary files and then keeps the predefined CRLs
+// usable: it loads them right away and afterwards retries every predefined CRL that is not
+// loaded or not fresh (see watchPredefinedCRLs).
+func (c *CRLRevocationChecker) startBackgroundWork(chains *core.CertificateChains) {
 	c.retryStop = make(chan struct{})
 	stop := c.retryStop
-	interval := c.crlConfig.PredefinedCRLRetryInterval
 	go func() {
 		defer func() {
 			if err := recover(); err != nil {
 				log.Printf("[PANIC] predefined crl retry: %v\n%s", err, debug.Stack())
 			}
 		}()
-		pending := c.loadPredefinedCRLs(chains)
-		ticker := time.NewTicker(interval)
+		c.removeLeftovers()
+		if len(c.predefinedCRLs) == 0 {
+			return
+		}
+		watch := make([]predefinedCRLWatch, len(c.predefinedCRLs))
+		c.watchPredefinedCRLs(watch, chains, true)
+		ticker := time.NewTicker(c.crlConfig.PredefinedCRLRetryInterval)
 		defer ticker.Stop()
-		for len(pending) > 0 {
+		for {
 			select {
 			case <-stop:
 				return
 			case <-ticker.C:
-				pending = c.retryPredefinedCRLs(pending, chains)
+				c.watchPredefinedCRLs(watch, chains, false)
 			}
 		}
 	}()
 }
 
-func (c *CRLRevocationChecker) retryPredefinedCRLs(pending []predefinedCRL, chains *core.CertificateChains) []predefinedCRL {
-	// serialize with the regular CRL updates
+// removeLeftovers removes temporary files of downloads and updates that were interrupted, for
+// example by a crash. Only entries that have not been modified for a while are removed, so that
+// a download or update that is still running, in this or another configuration or in a
+// "caddy validate" next to a running Caddy, is never touched.
+func (c *CRLRevocationChecker) removeLeftovers() {
 	c.updateMutex.Lock()
 	defer c.updateMutex.Unlock()
-	var stillPending []predefinedCRL
-	for _, predefined := range pending {
-		var err error
-		if !c.crlRepository.IsLoaded(predefined.identifier) {
-			// the regular update may have loaded it in the meantime
-			err = c.crlRepository.LoadOrUpdateCRL(predefined.identifier, chains)
+	crlstore.DeleteLeftoverTempEntries(c.crlConfig.WorkDir, c.logger)
+	if c.crlConfig.StorageTypeParsed == config.Disk {
+		crlstore.DeleteLeftoverTempEntries(filepath.Join(c.crlConfig.WorkDir, c.configHash), c.logger)
+	}
+}
+
+// predefinedCRLWatch is the retry state of one predefined CRL, used only by the background
+// goroutine.
+type predefinedCRLWatch struct {
+	failures    int
+	nextAttempt time.Time
+}
+
+// watchPredefinedCRLs loads every predefined CRL that is not loaded or not fresh, for example
+// because the network was not up at startup, the CA publishes late, or its store was lost in a
+// failed update. After each failure the next attempt is delayed twice as long, starting at
+// predefined_crl_retry_interval and up to update_interval, so that a permanent problem doesn't
+// cause a download every few seconds. On the first run every predefined CRL is loaded or updated.
+func (c *CRLRevocationChecker) watchPredefinedCRLs(watch []predefinedCRLWatch, chains *core.CertificateChains, first bool) {
+	c.updateMutex.Lock()
+	defer c.updateMutex.Unlock()
+	now := time.Now()
+	for i, predefined := range c.predefinedCRLs {
+		state := &watch[i]
+		if !first {
+			if c.crlRepository.CheckLoadedAndFresh(predefined.identifier) == nil {
+				if state.failures > 0 {
+					c.logger.Info("predefined crl is usable again", zap.String("crl", predefined.description))
+				}
+				*state = predefinedCRLWatch{}
+				continue
+			}
+			if now.Before(state.nextAttempt) {
+				continue
+			}
 		}
-		if c.crlRepository.IsLoaded(predefined.identifier) {
-			c.logger.Info("predefined crl loaded", zap.String("crl", predefined.description))
+		if first {
+			c.logger.Info("loading crl from location " + predefined.description)
+		}
+		err := c.crlRepository.LoadOrUpdateCRL(predefined.identifier, chains)
+		usable := c.crlRepository.CheckLoadedAndFresh(predefined.identifier)
+		if usable == nil {
+			if state.failures > 0 {
+				c.logger.Info("predefined crl loaded", zap.String("crl", predefined.description))
+			} else if err != nil {
+				// a stored copy is still usable; the regular update tries again
+				c.logger.Warn("could not update predefined crl, using the stored version",
+					zap.String("crl", predefined.description), zap.Error(err))
+			}
+			*state = predefinedCRLWatch{}
 			continue
 		}
-		c.logger.Warn("predefined crl could not be loaded, retrying in "+c.crlConfig.PredefinedCRLRetryInterval.String(),
-			zap.String("crl", predefined.description), zap.Error(err))
-		stillPending = append(stillPending, predefined)
+		if err == nil {
+			err = usable
+		}
+		state.failures++
+		delay := c.retryDelay(state.failures)
+		// counted from the end of the attempt, which can take a while (retries, timeouts)
+		state.nextAttempt = time.Now().Add(delay)
+		message := "predefined crl can not be used, retrying in " + delay.String()
+		if first {
+			message = "predefined crl could not be loaded during startup, retrying in " + delay.String()
+		}
+		c.logger.Warn(message,
+			zap.String("crl", predefined.description),
+			zap.Bool("connections_denied_until_loaded", c.crlConfig.PredefinedCRLStrict),
+			zap.Error(err))
 	}
-	return stillPending
+}
+
+// retryDelay returns the delay after the given number of consecutive failures:
+// predefined_crl_retry_interval, doubled with every further failure, at most update_interval.
+func (c *CRLRevocationChecker) retryDelay(failures int) time.Duration {
+	delay := c.crlConfig.PredefinedCRLRetryInterval
+	limit := c.crlConfig.UpdateIntervalParsed
+	if limit < delay {
+		limit = delay
+	}
+	for i := 1; i < failures && delay < limit; i++ {
+		delay *= 2
+	}
+	if delay > limit {
+		delay = limit
+	}
+	return delay
 }
 
 func (c *CRLRevocationChecker) Cleanup() error {
@@ -237,7 +282,8 @@ func (c *CRLRevocationChecker) initCRLUpdateTicker() {
 				log.Printf("[PANIC] crl updater: %v\n%s", err, debug.Stack())
 			}
 		}()
-		c.updateCRLs(false)
+		// no update right away: the predefined CRLs are loaded by the background work, and other
+		// CRLs are only added by handshakes
 		for {
 			select {
 			case <-stop:

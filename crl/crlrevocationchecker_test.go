@@ -278,11 +278,15 @@ func TestProvisionRemovesLeftoverDatabasesOfItsConfiguration(t *testing.T) {
 	cfg.StorageTypeParsed = config.Disk
 	leftover := filepath.Join(cfg.WorkDir, "test", "crl_interrupted_tmp")
 	require.NoError(t, os.MkdirAll(leftover, 0700))
-	otherConfig := filepath.Join(cfg.WorkDir, "other", "crl_running_tmp")
+	old := time.Now().Add(-2 * crlstore.LeftoverMinAge)
+	require.NoError(t, os.Chtimes(leftover, old, old))
+	otherConfig := filepath.Join(cfg.WorkDir, "other", "crl_old_tmp")
 	require.NoError(t, os.MkdirAll(otherConfig, 0700))
+	require.NoError(t, os.Chtimes(otherConfig, old, old))
 
 	provision(t, cfg) // config hash "test"
 
-	assert.NoDirExists(t, leftover, "leftover of an interrupted update of this configuration")
+	assert.Eventually(t, func() bool { _, err := os.Stat(leftover); return os.IsNotExist(err) }, 10*time.Second, 10*time.Millisecond,
+		"leftover of an interrupted update of this configuration, removed in the background")
 	assert.DirExists(t, otherConfig, "other configurations are not touched")
 }
