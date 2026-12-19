@@ -57,6 +57,35 @@ func (c *RevocationChecker) Provision(ctx caddy.Context, logger *zap.Logger, rev
 	return nil
 }
 
+// predefinedCRLChecker is implemented by the CRL method: it checks only the predefined CRLs
+// (crl_urls, crl_files), locally.
+type predefinedCRLChecker interface {
+	IsRevokedByPredefinedCRLs(clientCertificate *x509.Certificate) (*core.RevocationStatus, error)
+}
+
+// checkPredefinedCRLs enforces the predefined CRLs in the prefer_* modes before the preferred
+// method runs. The preference only decides between OCSP and the CRLs of the certificate's CDP;
+// a predefined CRL is configured on purpose and is never skipped because OCSP answered first.
+// In crl_only it is part of the CRL check anyway, and ocsp_only ignores all CRLs.
+func (c *RevocationChecker) checkPredefinedCRLs(clientCertificate *x509.Certificate) error {
+	mode := c.RevocationConfig.ModeParsed
+	if mode != config.RevocationCheckModePreferOCSP && mode != config.RevocationCheckModePreferCRL {
+		return nil
+	}
+	checker, ok := c.crlRevocationChecker.(predefinedCRLChecker)
+	if !ok {
+		return nil
+	}
+	status, err := checker.IsRevokedByPredefinedCRLs(clientCertificate)
+	if err != nil {
+		return err
+	}
+	if status.Revoked {
+		return errors.New("client certificate was revoked")
+	}
+	return nil
+}
+
 // methodsInOrder returns the revocation methods to try, preferred method first.
 func (c *RevocationChecker) methodsInOrder() []revocationMethod {
 	switch c.RevocationConfig.ModeParsed {
@@ -82,6 +111,9 @@ func (c *RevocationChecker) VerifyClientCertificate(_ [][]byte, verifiedChains [
 		return nil
 	}
 	clientCertificate := verifiedChains[0][0]
+	if err := c.checkPredefinedCRLs(clientCertificate); err != nil {
+		return err
+	}
 	methods := c.methodsInOrder()
 	for _, method := range methods {
 		if method == nil {

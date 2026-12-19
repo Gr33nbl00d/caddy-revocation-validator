@@ -137,3 +137,59 @@ func TestModeEnablesMethods(t *testing.T) {
 		assert.Equal(t, tt.crl, parsed.IsCRLCheckingEnabled(), "crl, mode %d", tt.mode)
 	}
 }
+
+// fakeCRLMethod is a CRL method that also checks predefined CRLs.
+type fakeCRLMethod struct {
+	fakeMethod
+	predefined      outcome
+	predefinedCalls *int
+}
+
+func (f *fakeCRLMethod) IsRevokedByPredefinedCRLs(_ *x509.Certificate) (*core.RevocationStatus, error) {
+	*f.predefinedCalls++
+	if f.predefined.err != nil {
+		return nil, f.predefined.err
+	}
+	status := f.predefined.status
+	return &status, nil
+}
+
+func TestPredefinedCRLsAreAlwaysCheckedInPreferModes(t *testing.T) {
+	tests := []struct {
+		name           string
+		mode           config.RevocationCheckMode
+		predefined     outcome
+		wantErr        bool
+		wantPredefined int
+	}{
+		{"prefer_ocsp: revoked in a predefined CRL although OCSP says good", config.RevocationCheckModePreferOCSP, outcome{status: revoked}, true, 1},
+		{"prefer_ocsp: predefined_crl_strict", config.RevocationCheckModePreferOCSP, outcome{err: errStrict}, true, 1},
+		{"prefer_ocsp: not in a predefined CRL", config.RevocationCheckModePreferOCSP, outcome{status: undetermined}, false, 1},
+		{"prefer_crl: revoked in a predefined CRL", config.RevocationCheckModePreferCRL, outcome{status: revoked}, true, 1},
+		{"ocsp_only ignores all CRLs", config.RevocationCheckModeOCSPOnly, outcome{status: revoked}, false, 0},
+		{"crl_only checks them as part of the CRL method", config.RevocationCheckModeCRLOnly, outcome{status: revoked}, false, 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var calls []string
+			predefinedCalls := 0
+			checker := &RevocationChecker{
+				RevocationConfig:      &ParsedRevocationConfig{ModeParsed: tt.mode},
+				logger:                zap.NewNop(),
+				ocspRevocationChecker: &fakeMethod{name: "ocsp", status: good, calls: &calls},
+				crlRevocationChecker: &fakeCRLMethod{
+					fakeMethod:      fakeMethod{name: "crl", status: good, calls: &calls},
+					predefined:      tt.predefined,
+					predefinedCalls: &predefinedCalls,
+				},
+			}
+			err := checker.VerifyClientCertificate(nil, testChains())
+			if tt.wantErr {
+				assert.Error(t, err)
+			} else {
+				assert.NoError(t, err)
+			}
+			assert.Equal(t, tt.wantPredefined, predefinedCalls)
+		})
+	}
+}

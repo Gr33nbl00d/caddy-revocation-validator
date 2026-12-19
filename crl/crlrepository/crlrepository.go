@@ -384,7 +384,12 @@ func (R *Repository) IsRevoked(certificate *x509.Certificate, locations *core.CR
 			return nil, fmt.Errorf("CRL defined in CDP is not fresh: %w", err)
 		}
 	}
-	identifiers := R.getCurrentIdentifiers()
+	return R.IsRevokedIn(certificate, R.getCurrentIdentifiers())
+}
+
+// IsRevokedIn looks the certificate up in the CRLs with the given identifiers only, without
+// downloading anything.
+func (R *Repository) IsRevokedIn(certificate *x509.Certificate, identifiers []string) (*core.RevocationStatus, error) {
 	if len(identifiers) == 0 {
 		return &core.RevocationStatus{}, nil
 	}

@@ -281,3 +281,20 @@ func TestPredefinedCRLWithoutTrustedSignerIsAConfigError(t *testing.T) {
 		t.Errorf("the error must explain the problem, got: %v", err)
 	}
 }
+
+func TestPreferOCSPStillEnforcesPredefinedCRLs(t *testing.T) {
+	skipIfShort(t)
+	p := newPKI(t)
+	// the OCSP responder says good, but the CRL configured in crl_files lists the certificate
+	c := p.newClient(clientOptions{ocspServers: []string{p.ocspURL()}, revoked: true})
+	p.ocspIgnoresRevocation.Store(true)
+	s := startCaddy(t, p, map[string]any{
+		"mode": "prefer_ocsp",
+		"crl_config": map[string]any{"work_dir": workDir(t), "storage_type": "memory",
+			"crl_files": []string{p.writeCRLFile("ca.crl")}, "trusted_signature_certs_files": []string{p.caPEM}},
+	})
+	good := p.newClient(clientOptions{ocspServers: []string{p.ocspURL()}})
+
+	s.eventuallyAccepted(good)
+	s.assertDenied(c, "a predefined CRL is enforced although OCSP answered good")
+}
