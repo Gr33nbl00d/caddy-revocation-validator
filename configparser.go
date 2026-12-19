@@ -159,7 +159,6 @@ func parseCRLConfig(crlConfig *config.CRLConfig) (*config.CRLConfigParsed, error
 
 const defaultPredefinedCRLRetryInterval = 10 * time.Second
 
-
 func calculateConfigHash(ocspConfig *config.OCSPConfig, crlConfig *config.CRLConfig, mode string) (string, error) {
 	ocspHash, err := calculateOcspConfigHash(ocspConfig)
 	if err != nil {
@@ -238,7 +237,7 @@ func parseOCSPConfig(ocspConfig *config.OCSPConfig) (*config.OCSPConfigParsed, e
 }
 
 // parsePositiveDuration parses value as a duration that must be positive; empty means defaultValue.
-func parsePositiveDuration(name string, value string, defaultValue time.Duration) (time.Duration, error) {
+func parsePositiveDuration(name, value string, defaultValue time.Duration) (time.Duration, error) {
 	if len(value) == 0 {
 		return defaultValue, nil
 	}
@@ -253,7 +252,7 @@ func parsePositiveDuration(name string, value string, defaultValue time.Duration
 }
 
 // parseNonNegativeDuration parses value as a duration that must not be negative; empty means 0.
-func parseNonNegativeDuration(name string, value string) (time.Duration, error) {
+func parseNonNegativeDuration(name, value string) (time.Duration, error) {
 	if len(value) == 0 {
 		return 0, nil
 	}

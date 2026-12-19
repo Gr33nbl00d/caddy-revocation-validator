@@ -211,50 +211,60 @@ func (c *CRLRevocationChecker) watchPredefinedCRLs(watch []predefinedCRLWatch, c
 	now := time.Now()
 	for i, predefined := range c.predefinedCRLs {
 		state := &watch[i]
-		if !first {
-			if c.crlRepository.CheckLoadedAndFresh(predefined.identifier) == nil {
-				if state.failures > 0 {
-					c.logger.Info("predefined crl is usable again", zap.String("crl", predefined.description))
-				}
-				*state = predefinedCRLWatch{}
-				continue
-			}
-			if now.Before(state.nextAttempt) {
-				continue
-			}
-		}
-		if first {
-			c.logger.Info("loading crl from location " + predefined.description)
-		}
-		err := c.crlRepository.LoadOrUpdateCRL(predefined.identifier, chains)
-		usable := c.crlRepository.CheckLoadedAndFresh(predefined.identifier)
-		if usable == nil {
-			if state.failures > 0 {
-				c.logger.Info("predefined crl loaded", zap.String("crl", predefined.description))
-			} else if err != nil {
-				// a stored copy is still usable; the regular update tries again
-				c.logger.Warn("could not update predefined crl, using the stored version",
-					zap.String("crl", predefined.description), zap.Error(err))
-			}
-			*state = predefinedCRLWatch{}
+		if !first && c.skipWatchedCRL(predefined, state, now) {
 			continue
 		}
-		if err == nil {
-			err = usable
-		}
-		state.failures++
-		delay := c.retryDelay(state.failures)
-		// counted from the end of the attempt, which can take a while (retries, timeouts)
-		state.nextAttempt = time.Now().Add(delay)
-		message := "predefined crl can not be used, retrying in " + delay.String()
-		if first {
-			message = "predefined crl could not be loaded during startup, retrying in " + delay.String()
-		}
-		c.logger.Warn(message,
-			zap.String("crl", predefined.description),
-			zap.Bool("connections_denied_until_loaded", c.crlConfig.PredefinedCRLStrict),
-			zap.Error(err))
+		c.loadWatchedCRL(predefined, state, chains, first)
 	}
+}
+
+// skipWatchedCRL reports whether the predefined CRL needs no attempt now: it is usable (which
+// resets its state), or its next attempt is not due yet.
+func (c *CRLRevocationChecker) skipWatchedCRL(predefined predefinedCRL, state *predefinedCRLWatch, now time.Time) bool {
+	if c.crlRepository.CheckLoadedAndFresh(predefined.identifier) == nil {
+		if state.failures > 0 {
+			c.logger.Info("predefined crl is usable again", zap.String("crl", predefined.description))
+		}
+		*state = predefinedCRLWatch{}
+		return true
+	}
+	return now.Before(state.nextAttempt)
+}
+
+// loadWatchedCRL loads or updates the predefined CRL. If it can't be used afterwards, the next
+// attempt is delayed according to the number of consecutive failures.
+func (c *CRLRevocationChecker) loadWatchedCRL(predefined predefinedCRL, state *predefinedCRLWatch, chains *core.CertificateChains, first bool) {
+	if first {
+		c.logger.Info("loading crl from location " + predefined.description)
+	}
+	err := c.crlRepository.LoadOrUpdateCRL(predefined.identifier, chains)
+	usable := c.crlRepository.CheckLoadedAndFresh(predefined.identifier)
+	if usable == nil {
+		if state.failures > 0 {
+			c.logger.Info("predefined crl loaded", zap.String("crl", predefined.description))
+		} else if err != nil {
+			// a stored copy is still usable; the regular update tries again
+			c.logger.Warn("could not update predefined crl, using the stored version",
+				zap.String("crl", predefined.description), zap.Error(err))
+		}
+		*state = predefinedCRLWatch{}
+		return
+	}
+	if err == nil {
+		err = usable
+	}
+	state.failures++
+	delay := c.retryDelay(state.failures)
+	// counted from the end of the attempt, which can take a while (retries, timeouts)
+	state.nextAttempt = time.Now().Add(delay)
+	message := "predefined crl can not be used, retrying in " + delay.String()
+	if first {
+		message = "predefined crl could not be loaded during startup, retrying in " + delay.String()
+	}
+	c.logger.Warn(message,
+		zap.String("crl", predefined.description),
+		zap.Bool("connections_denied_until_loaded", c.crlConfig.PredefinedCRLStrict),
+		zap.Error(err))
 }
 
 // retryDelay returns the delay after the given number of consecutive failures:

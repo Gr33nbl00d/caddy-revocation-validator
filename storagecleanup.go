@@ -94,29 +94,37 @@ func (c *RevocationCheckerRepository) detachUnusedStorage(logger *zap.Logger) []
 
 	var detached []string
 	for workDir := range workDirs {
-		entries, err := os.ReadDir(workDir)
-		if err != nil {
-			logger.Warn("could not read crl work dir to remove unused storage", zap.String("work_dir", workDir), zap.Error(err))
+		detached = append(detached, detachUnusedStorageIn(workDir, active, logger)...)
+	}
+	return detached
+}
+
+// detachUnusedStorageIn renames the configuration directories in workDir that were created by
+// this plugin and are not active, and returns their new paths.
+func detachUnusedStorageIn(workDir string, active map[string]bool, logger *zap.Logger) []string {
+	entries, err := os.ReadDir(workDir)
+	if err != nil {
+		logger.Warn("could not read crl work dir to remove unused storage", zap.String("work_dir", workDir), zap.Error(err))
+		return nil
+	}
+	var detached []string
+	for _, dirEntry := range entries {
+		name := dirEntry.Name()
+		if !dirEntry.IsDir() || !configDirPattern.MatchString(name) || active[name] {
 			continue
 		}
-		for _, dirEntry := range entries {
-			name := dirEntry.Name()
-			if !dirEntry.IsDir() || !configDirPattern.MatchString(name) || active[name] {
-				continue
-			}
-			if !crlstore.IsStorageDir(filepath.Join(workDir, name)) {
-				// not created by this plugin, for example another program in a shared directory
-				continue
-			}
-			path := filepath.Join(workDir, name)
-			// a name the leftover removal recognizes, in case the removal below fails
-			removing := filepath.Join(workDir, "crl_unused_"+name+"_tmp")
-			if err := os.Rename(path, removing); err != nil {
-				logger.Warn("could not remove unused crl storage", zap.String("path", path), zap.Error(err))
-				continue
-			}
-			detached = append(detached, removing)
+		path := filepath.Join(workDir, name)
+		if !crlstore.IsStorageDir(path) {
+			// not created by this plugin, for example another program in a shared directory
+			continue
 		}
+		// a name the leftover removal recognizes, in case the removal below fails
+		removing := filepath.Join(workDir, "crl_unused_"+name+"_tmp")
+		if err := os.Rename(path, removing); err != nil {
+			logger.Warn("could not remove unused crl storage", zap.String("path", path), zap.Error(err))
+			continue
+		}
+		detached = append(detached, removing)
 	}
 	return detached
 }

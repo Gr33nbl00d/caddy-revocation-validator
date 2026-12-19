@@ -98,90 +98,62 @@ func parseCaddyfileOCSPConfig(d *caddyfile.Dispenser) (*config.OCSPConfig, error
 func parseCaddyfileCRLConfig(d *caddyfile.Dispenser) (*config.CRLConfig, error) {
 	crlConfig := config.CRLConfig{}
 	for nesting := d.Nesting(); d.NextBlock(nesting); {
-		c, err, done := parseCaddyFileCrlConfigEntry(d, &crlConfig)
-		if done {
-			return c, err
+		if err := parseCaddyfileCRLConfigEntry(d, &crlConfig); err != nil {
+			return nil, err
 		}
 	}
 	return &crlConfig, nil
 }
 
-func parseCaddyFileCrlConfigEntry(d *caddyfile.Dispenser, crlConfig *config.CRLConfig) (*config.CRLConfig, error, bool) {
-	switch d.Val() {
-	case "work_dir":
-		if !d.NextArg() {
-			return nil, d.ArgErr(), true
-		}
-		crlConfig.WorkDir = d.Val()
-	case "cdp_config":
+// parseCaddyfileCRLConfigEntry parses the option at the dispenser's position into crlConfig.
+func parseCaddyfileCRLConfigEntry(d *caddyfile.Dispenser, crlConfig *config.CRLConfig) error {
+	// options with one value
+	single := map[string]*string{
+		"work_dir":                      &crlConfig.WorkDir,
+		"storage_type":                  &crlConfig.StorageType,
+		"update_interval":               &crlConfig.UpdateInterval,
+		"signature_validation_mode":     &crlConfig.SignatureValidationMode,
+		"predefined_crl_retry_interval": &crlConfig.PredefinedCRLRetryInterval,
+		"download_idle_timeout":         &crlConfig.DownloadIdleTimeout,
+		"download_max_duration":         &crlConfig.DownloadMaxDuration,
+	}
+	// options that can be repeated, each adds one value to a list
+	repeated := map[string]*[]string{
+		"crl_url":                     &crlConfig.CRLUrls,
+		"crl_file":                    &crlConfig.CRLFiles,
+		"trusted_signature_cert_file": &crlConfig.TrustedSignatureCertsFiles,
+	}
+
+	option := d.Val()
+	if option == "cdp_config" {
 		cdpConfig, err := parseCaddyfileCRLCDPConfig(d)
 		if err != nil {
-			return nil, err, true
+			return err
 		}
 		crlConfig.CDPConfig = cdpConfig
-	case "storage_type":
-		if !d.NextArg() {
-			return nil, d.ArgErr(), true
-		}
-		crlConfig.StorageType = d.Val()
-	case "update_interval":
-		if !d.NextArg() {
-			return nil, d.ArgErr(), true
-		}
-
-		crlConfig.UpdateInterval = d.Val()
-	case "signature_validation_mode":
-		if !d.NextArg() {
-			return nil, d.ArgErr(), true
-		}
-
-		crlConfig.SignatureValidationMode = d.Val()
-	case "crl_url":
-		if !d.NextArg() {
-			return nil, d.ArgErr(), true
-		}
-
-		crlConfig.CRLUrls = append(crlConfig.CRLUrls, d.Val())
-	case "crl_file":
-		if !d.NextArg() {
-			return nil, d.ArgErr(), true
-		}
-
-		crlConfig.CRLFiles = append(crlConfig.CRLFiles, d.Val())
-	case "trusted_signature_cert_file":
-		if !d.NextArg() {
-			return nil, d.ArgErr(), true
-		}
-
-		crlConfig.TrustedSignatureCertsFiles = append(crlConfig.TrustedSignatureCertsFiles, d.Val())
-	case "predefined_crl_strict":
-		if !d.NextArg() {
-			return nil, d.ArgErr(), true
-		}
+		return nil
+	}
+	target, isSingle := single[option]
+	list, isRepeated := repeated[option]
+	if !isSingle && !isRepeated && option != "predefined_crl_strict" {
+		return d.Errf("unknown subdirective for the crl config in the revocation verifier: %s", option)
+	}
+	if !d.NextArg() {
+		return d.ArgErr()
+	}
+	switch {
+	case isSingle:
+		*target = d.Val()
+	case isRepeated:
+		*list = append(*list, d.Val())
+	default:
 		strict, err := strconv.ParseBool(d.Val())
 		if err != nil {
-			return nil, d.Errf("invalid value for predefined_crl_strict, expected true or false: %s", d.Val()), true
+			return d.Errf("invalid value for predefined_crl_strict, expected true or false: %s", d.Val())
 		}
 		crlConfig.PredefinedCRLStrict = &strict
-	case "predefined_crl_retry_interval":
-		if !d.NextArg() {
-			return nil, d.ArgErr(), true
-		}
-		crlConfig.PredefinedCRLRetryInterval = d.Val()
-	case "download_idle_timeout":
-		if !d.NextArg() {
-			return nil, d.ArgErr(), true
-		}
-		crlConfig.DownloadIdleTimeout = d.Val()
-	case "download_max_duration":
-		if !d.NextArg() {
-			return nil, d.ArgErr(), true
-		}
-		crlConfig.DownloadMaxDuration = d.Val()
-	default:
-		return nil, d.Errf("unknown subdirective for the crl config in the revocation verifier: %s", d.Val()), true
 	}
-	return nil, nil, false
+	return nil
 }
 
 func parseCaddyfileCRLCDPConfig(d *caddyfile.Dispenser) (*config.CDPConfig, error) {
