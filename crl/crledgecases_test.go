@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"errors"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -329,4 +330,99 @@ func TestPredefinedCRLIsDownloadedOnceAtStartup(t *testing.T) {
 	time.Sleep(300 * time.Millisecond) // time for a second, redundant download
 
 	assert.Equal(t, int32(1), server.requests.Load())
+}
+
+func TestExpiredCDPCRLIsReloadedOnDemand(t *testing.T) {
+	for _, mode := range []config.CRLFetchMode{config.CRLFetchModeActively, config.CRLFetchModeBackground} {
+		t.Run(map[config.CRLFetchMode]string{config.CRLFetchModeActively: "fetch_actively", config.CRLFetchModeBackground: "fetch_background"}[mode], func(t *testing.T) {
+			pki := newTestPKI(t)
+			server := newCRLServer(t, pki)
+			server.expired.Store(true)
+			cfg := cdpConfig(t, pki, mode, true)
+			cfg.UpdateIntervalParsed = time.Hour // the regular update would come much too late
+			checker := provision(t, cfg)
+			cert := pki.newClientWithCDP(t, 42, server.URL)
+
+			// the first handshake loads the expired CRL, strict mode denies
+			_, _ = checker.IsRevoked(cert, pki.chains(cert))
+			require.Eventually(t, func() bool { return server.requests.Load() >= 1 }, 10*time.Second, 10*time.Millisecond)
+			server.expired.Store(false) // the CA has published a new CRL
+
+			assert.Eventually(t, func() bool {
+				status, err := checker.IsRevoked(cert, pki.chains(cert))
+				return err == nil && status.Determined
+			}, 10*time.Second, 20*time.Millisecond, "a handshake reloads the expired CDP CRL")
+		})
+	}
+}
+
+func TestExpiredStoredCDPCRLIsReloadedAfterRestart(t *testing.T) {
+	pki := newTestPKI(t)
+	server := newCRLServer(t, pki)
+	server.expired.Store(true)
+	cfg := cdpConfig(t, pki, config.CRLFetchModeActively, true)
+	cfg.StorageTypeParsed = config.Disk
+	cfg.UpdateIntervalParsed = time.Hour
+	cert := pki.newClientWithCDP(t, 42, server.URL)
+	first := provision(t, cfg)
+	_, err := first.IsRevoked(cert, pki.chains(cert))
+	require.Error(t, err, "the stored CRL is expired")
+	require.NoError(t, first.Cleanup())
+
+	server.expired.Store(false)
+	second := provision(t, cfg)
+	status, err := second.IsRevoked(cert, pki.chains(cert))
+	require.NoError(t, err, "the first handshake after the restart reloads the expired stored CRL")
+	assert.True(t, status.Determined)
+}
+
+// failSecondUpdateStore is a store whose second Update fails, like a leveldb rename that
+// fails on Windows during a regular update.
+type failSecondUpdateStore struct {
+	*crlstore.MapStore
+	updates int
+}
+
+func (f *failSecondUpdateStore) Update(store crlstore.CRLStore) error {
+	f.updates++
+	if f.updates == 2 {
+		return errors.New("rename failed")
+	}
+	return f.MapStore.Update(store)
+}
+
+type failSecondUpdateFactory struct {
+	crlstore.Factory
+	handedOut bool
+}
+
+func (f *failSecondUpdateFactory) CreateStore(identifier string, temporary bool) (crlstore.CRLStore, error) {
+	store, err := f.Factory.CreateStore(identifier, temporary)
+	if err != nil || temporary || f.handedOut {
+		return store, err
+	}
+	f.handedOut = true
+	return &failSecondUpdateStore{MapStore: store.(*crlstore.MapStore)}, nil
+}
+
+func TestCDPCRLRecoversAfterFailedSwapWithoutHandshake(t *testing.T) {
+	pki := newTestPKI(t)
+	server := newCRLServer(t, pki)
+	cfg := cdpConfig(t, pki, config.CRLFetchModeBackground, true)
+	checker := provision(t, cfg)
+	checker.crlRepository.Factory = &failSecondUpdateFactory{Factory: checker.crlRepository.Factory}
+	cert := pki.newClientWithCDP(t, 42, server.URL)
+
+	// one handshake: the CRL is loaded in the background with the chain of this handshake
+	_, _ = checker.IsRevoked(cert, pki.chains(cert))
+	identifier, _, err := checker.crlRepository.RegisterCRL(&core.CRLLocations{CRLDistributionPoints: cert.CRLDistributionPoints}, nil)
+	require.NoError(t, err)
+	usable := func() bool { return checker.crlRepository.CheckLoadedAndFresh(identifier) == nil }
+	require.Eventually(t, usable, 10*time.Second, 10*time.Millisecond) // polled without handshakes
+
+	checker.updateCRLs(true)
+	require.False(t, usable(), "the regular update failed to replace the store, the CRL is lost")
+
+	checker.updateCRLs(true)
+	assert.True(t, usable(), "the next regular update can verify the CRL without a new handshake: the entry kept its chains")
 }

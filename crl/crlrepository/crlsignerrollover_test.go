@@ -64,7 +64,7 @@ func TestSignerRolloverDoesNotDeadlockAndRepairsSigner(t *testing.T) {
 	// 3. a handshake whose chain contains the new CA certificate
 	done := make(chan error, 1)
 	go func() {
-		_, err := repo.AddCRL(location, core.NewIssuerCertificateChains([][]*x509.Certificate{{client.cert, newCA.cert}}, nil))
+		_, _, err := repo.AddCRL(location, core.NewIssuerCertificateChains([][]*x509.Certificate{{client.cert, newCA.cert}}, nil))
 		done <- err
 	}()
 	select {

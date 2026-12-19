@@ -299,6 +299,7 @@ How often a CRL from `crl_urls` or `crl_files` that can't be used is retried (Op
 A predefined CRL is retried when it is not loaded (for example the network is not up yet) or has expired (for example the CA publishes late).
 After each failed attempt the next one waits twice as long, up to `update_interval`: with the default values 10s, 20s, 40s, … up to 30m. Once the CRL is usable again, the next failure starts at 10s again.
 Valid time units are “ns”, “us” (or “µs”), “ms”, “s”, “m”, “h”. A usable CRL is updated every `update_interval` like all other CRLs.
+The same interval also limits how often a handshake reloads a CRL from a certificate's CDP that is not loaded or has expired (at most once per interval and CRL).
 
 ### download_idle_timeout
 Aborts a CRL download when nothing has happened for this time (Optional) (Default: 60s)
@@ -327,6 +328,8 @@ Possible Values:
 >fetch_background
 >
 > Description: If a CRL defined in a client cert CDP is not known/loaded during handshake download will be triggered in background
+
+The same applies to a CDP CRL that has expired, for example after a restart or because the CA publishes late: with `fetch_actively` the handshake reloads it and waits, with `fetch_background` it is reloaded in the background. Such a reload happens at most once per `predefined_crl_retry_interval` and CRL.
 
 #### crl_cdp_strict
 Configures if CRL checking is mandatory to allow a connection if CDP is defined (Optional) (Default: false)

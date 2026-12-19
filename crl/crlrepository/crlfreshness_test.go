@@ -143,7 +143,7 @@ func TestBackgroundLoadedCRLCanBeUpdated(t *testing.T) {
 	// so every later update failed
 	repo := newTestRepository(t)
 	repo.crlConfig.CDPConfigParsed.CRLFetchModeParsed = config.CRLFetchModeBackground
-	_, err := repo.AddCRL(&core.CRLLocations{CRLDistributionPoints: []string{"http://example/test.crl"}}, nil)
+	_, _, err := repo.AddCRL(&core.CRLLocations{CRLDistributionPoints: []string{"http://example/test.crl"}}, nil)
 	require.NoError(t, err)
 
 	require.NoError(t, repo.updateCRL(testCRLIdentifier), "first load")

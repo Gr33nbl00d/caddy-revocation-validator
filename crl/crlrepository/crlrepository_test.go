@@ -194,10 +194,11 @@ func TestAddCRL(t *testing.T) {
 	crlLocations := &core.CRLLocations{CRLFile: "./test.crl"}
 
 	// Call the AddCRL function
-	crlAdded, err := repo.AddCRL(crlLocations, chains)
+	identifier, backgroundLoad, err := repo.AddCRL(crlLocations, chains)
 
 	assert.NoError(t, err)
-	assert.True(t, crlAdded)
+	assert.NotEmpty(t, identifier)
+	assert.True(t, backgroundLoad, "a new CRL in fetch_background mode is loaded in the background")
 }
 
 func TestIsRevokedNonStrict(t *testing.T) {

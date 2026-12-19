@@ -79,13 +79,11 @@ func (c *CRLRevocationChecker) IsRevoked(clientCertificate *x509.Certificate, ve
 		// the client certificate itself must never count as a CRL signer
 		chains := core.NewIssuerCertificateChains(verifiedChains, c.crlConfig.TrustedSignatureCerts)
 		locations = &core.CRLLocations{CRLDistributionPoints: clientCertificate.CRLDistributionPoints}
-		added, err := c.crlRepository.AddCRL(locations, chains)
+		identifier, backgroundLoad, err := c.crlRepository.AddCRL(locations, chains)
 		if err != nil {
 			c.logger.Warn("Failed to add CRL from CDP", zap.Strings("cdp", clientCertificate.CRLDistributionPoints), zap.Error(err))
-		} else {
-			if added && c.crlConfig.CDPConfigParsed.CRLFetchModeParsed == config.CRLFetchModeBackground {
-				go c.updateCRLs(true)
-			}
+		} else if backgroundLoad {
+			go c.loadInBackground(identifier)
 		}
 	}
 
@@ -344,4 +342,19 @@ func (c *CRLRevocationChecker) updateCRLs(forceUpdate bool) {
 
 func (c *CRLRevocationChecker) updateWasRecentlyFinished() bool {
 	return !c.lastUpdateFinished.IsZero() && (time.Since(c.lastUpdateFinished) < c.crlConfig.UpdateIntervalParsed/2)
+}
+
+// loadInBackground loads or reloads one CDP CRL outside of a handshake, serialized with the
+// other updates of this checker.
+func (c *CRLRevocationChecker) loadInBackground(identifier string) {
+	defer func() {
+		if err := recover(); err != nil {
+			log.Printf("[PANIC] crl background load: %v\n%s", err, debug.Stack())
+		}
+	}()
+	c.updateMutex.Lock()
+	defer c.updateMutex.Unlock()
+	if err := c.crlRepository.LoadOrUpdateCRL(identifier, nil); err != nil {
+		c.logger.Warn("failed to load crl in the background", zap.Error(err))
+	}
 }

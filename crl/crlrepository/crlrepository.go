@@ -53,6 +53,8 @@ type Entry struct {
 	// CRL's Authority Key Identifier, and the Subject Key Identifier of its verified signer
 	crlKeyID    []byte
 	signerKeyID []byte
+	// nextOnDemandReload limits how often handshakes reload a CRL that is not loaded or not fresh
+	nextOnDemandReload time.Time
 }
 
 func NewCRLRepository(logger *zap.Logger, crlConfig *config.CRLConfigParsed, storeType crlstore.StoreType, configHash string) (error, *Repository) {
@@ -98,19 +100,38 @@ func (R *Repository) RegisterCRL(crlLocations *core.CRLLocations, chains *core.C
 	return identifier, crlAdded, nil
 }
 
-func (R *Repository) AddCRL(crlLocations *core.CRLLocations, chains *core.CertificateChains) (bool, error) {
+// AddCRL registers the CRL of a client certificate's CDP and makes sure it gets loaded. With
+// fetch_actively a CRL that is not loaded yet is loaded right away, so the handshake waits for
+// it. A CRL that is not loaded or not fresh (for example expired after a restart, or lost in a
+// failed update) is reloaded on demand, but at most once per predefined_crl_retry_interval, so
+// that an unreachable server doesn't make every handshake download it again. With
+// fetch_background, and for expired CRLs that are loaded already, backgroundLoad reports that
+// the caller should load the CRL with the given identifier in the background.
+func (R *Repository) AddCRL(crlLocations *core.CRLLocations, chains *core.CertificateChains) (identifier string, backgroundLoad bool, err error) {
 	identifier, crlAdded, err := R.RegisterCRL(crlLocations, chains)
 	if err != nil {
-		return false, err
+		return "", false, err
 	}
 	entry := R.getEntrySync(identifier)
 	if entry == nil {
-		return false, errors.New("crl entry was removed while it was added")
+		return "", false, errors.New("crl entry was removed while it was added")
 	}
-	if R.crlConfig.CDPConfigParsed.CRLFetchModeParsed == config.CRLFetchModeActively {
-		if R.isEntryLoaded(entry) == false {
-			return crlAdded, R.loadActively(entry, chains, crlLocations)
+
+	loaded, fresh := R.entryState(entry)
+	if !loaded || !fresh {
+		// remember the newest chains, so that every later load can verify the signature
+		R.rememberChains(entry, chains)
+		if crlAdded || R.reserveReload(entry) {
+			if R.crlConfig.CDPConfigParsed.CRLFetchModeParsed == config.CRLFetchModeActively {
+				// the handshake waits, for an expired CRL just like for one that isn't loaded
+				if !loaded {
+					return identifier, false, R.loadActively(entry, chains, crlLocations)
+				}
+				return identifier, false, R.updateCrlEntry(entry, chains)
+			}
+			return identifier, true, nil
 		}
+		return identifier, false, nil
 	}
 
 	entry.entryLock.RLock()
@@ -121,7 +142,41 @@ func (R *Repository) AddCRL(crlLocations *core.CRLLocations, chains *core.Certif
 		// takes the entry lock itself, so it must not be held here (mutexes are not reentrant)
 		R.tryUpdateSignatureCertFromChain(entry, chains)
 	}
-	return crlAdded, nil
+	return identifier, false, nil
+}
+
+// entryState reports whether the entry is loaded and whether its CRL is fresh.
+func (R *Repository) entryState(entry *Entry) (loaded bool, fresh bool) {
+	entry.entryLock.RLock()
+	defer entry.entryLock.RUnlock()
+	if !entry.Loaded || entry.CRLStore == nil {
+		return false, false
+	}
+	return true, entry.metaInfo != nil && checkCRLFreshness(entry.metaInfo, time.Now()) == nil
+}
+
+// rememberChains stores the chains of a handshake in the entry, for loads that have no chain of
+// their own (background loads, regular updates after a lost store).
+func (R *Repository) rememberChains(entry *Entry, chains *core.CertificateChains) {
+	if chains == nil || len(chains.CertificateChainList) == 0 {
+		return
+	}
+	entry.entryLock.Lock()
+	entry.Chains = chains
+	entry.entryLock.Unlock()
+}
+
+// reserveReload reports whether an on-demand reload of the entry may start now, and if so
+// blocks further on-demand reloads for predefined_crl_retry_interval.
+func (R *Repository) reserveReload(entry *Entry) bool {
+	entry.entryLock.Lock()
+	defer entry.entryLock.Unlock()
+	now := time.Now()
+	if now.Before(entry.nextOnDemandReload) {
+		return false
+	}
+	entry.nextOnDemandReload = now.Add(R.crlConfig.PredefinedCRLRetryInterval)
+	return true
 }
 
 func (R *Repository) isEntryLoaded(entry *Entry) bool {
@@ -265,7 +320,6 @@ func (R *Repository) readDownloadedCRL(entry *Entry, chains *core.CertificateCha
 	swapped = true
 	R.warnIfNotFresh(entry.CRLStore, entry.CRLLoader.GetDescription())
 	entry.Loaded = true
-	entry.Chains = nil
 	R.logger.Debug("crl loaded successfully", zap.String("crl", entry.CRLLoader.GetDescription()))
 	return nil
 }
@@ -758,6 +812,10 @@ func (R *Repository) LoadOrUpdateCRL(identifier string, chains *core.Certificate
 	entry := R.getEntrySync(identifier)
 	if entry == nil {
 		return errCRLNotLoaded
+	}
+	if chains == nil {
+		// for example a background load of a CDP CRL: use the chains of the last handshake
+		chains = R.entryChains(entry)
 	}
 	if !R.isEntryLoaded(entry) {
 		return R.loadCRLDetached(entry, chains)
