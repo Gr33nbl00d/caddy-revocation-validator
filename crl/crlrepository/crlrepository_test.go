@@ -383,13 +383,3 @@ func TestIsRevokedStrictLoadedWithNonRevokedCert(t *testing.T) {
 	assert.True(t, revoked.Determined, "a loaded CRL of the issuer gives a definite good answer")
 	assert.Nil(t, revoked.CRLRevokedCertEntry)
 }
-
-func TestUpdateCRLs(t *testing.T) {
-	// Implement tests for UpdateCRLs function
-}
-
-func TestClose(t *testing.T) {
-	// Implement tests for Close function
-}
-
-// You can add tests for other functions in a similar manner
