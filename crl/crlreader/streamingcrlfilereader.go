@@ -118,7 +118,8 @@ func (S StreamingCRLFileReader) ReadCRL(crlProcessor CRLProcessor, crlFilePath s
 
 	}
 	extendedMetaInfo := ExtendedCRLMetaInfo{
-		crlNumber,
+		CRLNumber:      crlNumber,
+		AuthorityKeyID: authorityKeyID(crlExtensions),
 	}
 	err = crlProcessor.UpdateExtendedMetaInfo(&extendedMetaInfo)
 	if err != nil {
@@ -290,4 +291,17 @@ func (S StreamingCRLFileReader) parseRevokedCertificateList(issuer *pkix.RDNSequ
 		}
 	}
 	return nil
+}
+
+// authorityKeyID returns the key identifier of the Authority Key Identifier extension, or nil.
+func authorityKeyID(extensions *[]pkix.Extension) []byte {
+	extension := extensionsupport.FindExtension(extensionsupport.OidCertExtAuthorityKeyId, extensions)
+	if extension == nil {
+		return nil
+	}
+	var aki extensionsupport.AuthorityKeyIdentifier
+	if _, err := asn1.Unmarshal(extension.Value, &aki); err != nil {
+		return nil
+	}
+	return aki.KeyIdentifier
 }

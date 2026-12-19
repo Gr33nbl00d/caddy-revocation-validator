@@ -24,6 +24,9 @@ type CRLMetaInfo struct {
 
 type ExtendedCRLMetaInfo struct {
 	CRLNumber *big.Int `asn1:"tag:0,optional"`
+	// AuthorityKeyID is the key identifier of the CRL's Authority Key Identifier extension, if present.
+	// It tells which key of the CRL issuer signed the CRL (optional, so older stores still decode).
+	AuthorityKeyID []byte `asn1:"tag:1,optional"`
 }
 
 type CRLEntry struct {
