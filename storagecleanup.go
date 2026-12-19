@@ -56,8 +56,21 @@ func (c *RevocationCheckerRepository) startStorageCleanup(logger *zap.Logger) {
 // other instances would look unused. The worst case of removing a directory too early is that
 // its CRLs are downloaded again.
 func (c *RevocationCheckerRepository) cleanUnusedStorage(logger *zap.Logger) {
-	// hold the lock for the whole run, so that no configuration is provisioned in a directory
-	// while it is being removed
+	for _, path := range c.detachUnusedStorage(logger) {
+		// outside the lock: removing large databases takes a while, and handshakes need the lock
+		if err := os.RemoveAll(path); err != nil {
+			// it has a temporary name, so it is removed as a leftover later
+			logger.Warn("could not remove unused crl storage", zap.String("path", path), zap.Error(err))
+			continue
+		}
+		logger.Info("removed crl storage of a configuration that is no longer used", zap.String("path", path))
+	}
+}
+
+// detachUnusedStorage renames the unused configuration directories to temporary names while
+// holding the lock, so that no configuration can be provisioned in a directory that is being
+// removed, and returns their new paths. Renaming is fast, the removal happens afterwards.
+func (c *RevocationCheckerRepository) detachUnusedStorage(logger *zap.Logger) []string {
 	c.repositoryMutex.Lock()
 	defer c.repositoryMutex.Unlock()
 
@@ -73,6 +86,7 @@ func (c *RevocationCheckerRepository) cleanUnusedStorage(logger *zap.Logger) {
 		}
 	}
 
+	var detached []string
 	for workDir := range workDirs {
 		entries, err := os.ReadDir(workDir)
 		if err != nil {
@@ -85,11 +99,14 @@ func (c *RevocationCheckerRepository) cleanUnusedStorage(logger *zap.Logger) {
 				continue
 			}
 			path := filepath.Join(workDir, name)
-			if err := os.RemoveAll(path); err != nil {
+			// a name the leftover removal recognizes, in case the removal below fails
+			removing := filepath.Join(workDir, "crl_unused_"+name+"_tmp")
+			if err := os.Rename(path, removing); err != nil {
 				logger.Warn("could not remove unused crl storage", zap.String("path", path), zap.Error(err))
 				continue
 			}
-			logger.Info("removed crl storage of a configuration that is no longer used", zap.String("path", path))
+			detached = append(detached, removing)
 		}
 	}
+	return detached
 }

@@ -195,7 +195,8 @@ Configures the working directory for temporary CRL downloads and for disk based 
 
 With `storage_type disk` every revocation configuration stores its CRLs in its own subdirectory (named after a hash of the configuration), so they survive restarts.
 When the configuration changes, a new subdirectory is created. Subdirectories that no active configuration uses any more are removed automatically, first a few minutes after startup and then once a day.
-Leftovers of interrupted CRL updates are removed at startup.
+Leftovers of interrupted CRL downloads and updates are removed in the background, once they have not been modified for an hour, so downloads that are still running are never touched.
+`caddy validate` can be run next to a running Caddy: a CRL store that is locked by the running Caddy is not an error.
 
 A `work_dir` must not be shared by several Caddy instances: the subdirectories of the other instances would look unused and be removed.
 ### storage_type
@@ -293,8 +294,10 @@ Note that the default (`true`) differs from `crl_cdp_strict` (`false`).
 Errors in the configuration itself, such as an invalid URL, still stop Caddy from starting (or reject a reload, keeping the old configuration running).
 
 ### predefined_crl_retry_interval
-How often a CRL from `crl_urls` or `crl_files` that is not loaded yet is retried (Optional) (Default: 10s)
-Valid time units are “ns”, “us” (or “µs”), “ms”, “s”, “m”, “h”. Once loaded, the CRL is updated every `update_interval` like all other CRLs.
+How often a CRL from `crl_urls` or `crl_files` that can't be used is retried (Optional) (Default: 10s)
+A predefined CRL is retried when it is not loaded (for example the network is not up yet) or has expired (for example the CA publishes late).
+After each failed attempt the next one waits twice as long, up to `update_interval`: with the default values 10s, 20s, 40s, … up to 30m. Once the CRL is usable again, the next failure starts at 10s again.
+Valid time units are “ns”, “us” (or “µs”), “ms”, “s”, “m”, “h”. A usable CRL is updated every `update_interval` like all other CRLs.
 
 ### download_idle_timeout
 Aborts a CRL download when nothing has happened for this time (Optional) (Default: 60s)

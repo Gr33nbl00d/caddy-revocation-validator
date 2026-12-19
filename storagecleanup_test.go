@@ -77,3 +77,24 @@ func TestCleanUnusedStorageKeepsProvisionedDiskStorage(t *testing.T) {
 	assert.True(t, exists(own))
 	assert.False(t, exists(stale))
 }
+
+func TestCleanUnusedStorageDoesNotHoldTheLockWhileRemoving(t *testing.T) {
+	dir := t.TempDir()
+	active := hashName('a')
+	repository := &RevocationCheckerRepository{
+		crlRevocationCheckerRepository: map[string]*RevocationCheckerEntry{
+			active: {usageCount: 1, ParsedRevocationConfig: &ParsedRevocationConfig{ConfigHash: active, CRLConfigParsed: &config.CRLConfigParsed{WorkDir: dir}}},
+		},
+		repositoryMutex: &sync.RWMutex{},
+	}
+	unused := mkdir(t, dir, hashName('c'))
+
+	detached := repository.detachUnusedStorage(zap.NewNop())
+
+	require.Len(t, detached, 1)
+	assert.False(t, exists(unused), "renamed while holding the lock")
+	assert.True(t, exists(detached[0]))
+	assert.Regexp(t, `crl_unused_c+_tmp$`, detached[0], "a temporary name the leftover removal recognizes")
+	assert.True(t, repository.repositoryMutex.TryLock(), "the lock is released before anything is removed")
+	repository.repositoryMutex.Unlock()
+}
