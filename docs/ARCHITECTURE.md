@@ -204,8 +204,15 @@ Repository (crl/crlrepository)          map[locationID]*Entry, each Entry has it
 - `fetch_actively`: on the first handshake that sees an unknown CDP, the CRL is downloaded and
   parsed **inside the handshake** while holding the entry's write lock. Concurrent handshakes with
   the same CDP wait for it.
-- `fetch_background`: an empty entry is registered, and `go updateCRLs(true)` loads it. Until that
-  finishes the entry is not `Loaded`, so it isn't used in lookups.
+- `fetch_background`: an empty entry is registered and `loadInBackground` loads only that CRL.
+  Until that finishes the entry is not `Loaded`, so it isn't used in lookups.
+- **On-demand reload:** a handshake whose CDP CRL is not loaded or **not fresh** (expired after a
+  restart, a CA that publishes late, a store lost in a failed swap) reloads it: inside the
+  handshake with `fetch_actively`, in the background with `fetch_background`. To avoid a download
+  per handshake while the server is down, this happens at most once per
+  `predefined_crl_retry_interval` per CRL (`reserveReload`). The entry keeps the chains of the last
+  handshake (`rememberChains`), so a reload or a regular update without a handshake can still
+  verify the CRL's signature.
 - If `AddCRL` fails (no HTTP CDP, for example only `ldap://` URLs, a download error, or a bad signature in `verify` mode), it logs a
   warning and the handshake continues. Only `crl_cdp_strict` turns this into a deny (next point).
 - `crl_cdp_strict`: if the cert has a CDP and that CDP's entry is not `Loaded`, or none of its URLs is
