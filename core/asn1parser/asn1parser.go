@@ -91,7 +91,7 @@ func ReadUtcTime(reader Asn1Reader) (*time.Time, error) {
 	if err != nil {
 		return nil, err
 	}
-	lastUpdateUtcBytes, err := ReadExpectedBytes(reader, int(lastUpdateUtcTag.Length.Length.Int64()))
+	lastUpdateUtcBytes, err := readValue(reader, &lastUpdateUtcTag.Length.Length)
 	if err != nil {
 		return nil, err
 	}
@@ -111,7 +111,7 @@ func ParseBitString(reader Asn1Reader) (*BitString, error) {
 	if err != nil {
 		return nil, err
 	}
-	readBytes, err := ReadExpectedBytes(reader, int(tagLength.Length.Length.Int64()))
+	readBytes, err := readValue(reader, &tagLength.Length.Length)
 	if err != nil {
 		return nil, err
 	}
@@ -139,7 +139,7 @@ func ParseOctetString(reader Asn1Reader) (ret []byte, err error) {
 	if err != nil {
 		return nil, err
 	}
-	return ReadExpectedBytes(reader, int(tagLength.Length.Length.Int64()))
+	return readValue(reader, &tagLength.Length.Length)
 }
 
 func ParseUTCTime(bytes []byte) (*time.Time, error) {
@@ -262,39 +262,33 @@ func PeekTag(reader Asn1Reader, offset int) (*asn1crypto.Tag, error) {
 	return &tag, nil
 }
 
+// MaxElementLength is the largest ASN.1 element that is read into memory at once. CRLs are read
+// as a stream, so single elements (times, serial numbers, names, extensions, the signature) are
+// small; the limit keeps a manipulated length field from allocating huge amounts of memory.
+const MaxElementLength = 1 << 20
+
+// readValue reads the value of an element whose length was read from the input.
+func readValue(reader Asn1Reader, length *big.Int) ([]byte, error) {
+	if !length.IsInt64() || length.Sign() < 0 || length.Int64() > MaxElementLength {
+		return nil, fmt.Errorf("asn.1 element length %s exceeds the limit of %d bytes", length.String(), MaxElementLength)
+	}
+	return ReadExpectedBytes(reader, int(length.Int64()))
+}
+
+// ReadExpectedBytes reads exactly byteSize bytes. byteSize must not be negative or larger than
+// MaxElementLength.
 func ReadExpectedBytes(reader Asn1Reader, byteSize int) ([]byte, error) {
+	if byteSize < 0 || byteSize > MaxElementLength {
+		return nil, fmt.Errorf("asn.1 element length %d exceeds the limit of %d bytes", byteSize, MaxElementLength)
+	}
 	readBytes := make([]byte, byteSize)
-	err := ReadExpectedBytesRecursive(reader, byteSize, &readBytes, 0)
-	if err != nil {
+	if _, err := io.ReadFull(reader, readBytes); err != nil {
+		if err == io.EOF || err == io.ErrUnexpectedEOF {
+			return nil, fmt.Errorf("end of file reached while still expecting bytes %v", io.EOF)
+		}
 		return nil, err
 	}
 	return readBytes, nil
-}
-
-func ReadExpectedBytesRecursive(reader Asn1Reader, byteSize int, byteArray *[]byte, currentPosition int) error {
-	bytesLeftToRead := byteSize - currentPosition
-	readBytes := make([]byte, bytesLeftToRead)
-	read, err := reader.Read(readBytes)
-	if err != nil {
-		if err == io.EOF {
-			return fmt.Errorf("end of file reached while still expecting bytes %v", err)
-		}
-		return err
-	}
-	copyBytes(byteArray, readBytes, currentPosition, read)
-	if read != bytesLeftToRead {
-		err := ReadExpectedBytesRecursive(reader, byteSize, byteArray, currentPosition+read)
-		if err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func copyBytes(targetBytes *[]byte, bytesToAdd []byte, targetBytePosition int, countOfBytesToAdd int) {
-	for i := targetBytePosition; i < targetBytePosition+countOfBytesToAdd; i++ {
-		(*targetBytes)[i] = bytesToAdd[i-targetBytePosition]
-	}
 }
 
 func PeekExpectedBytes(reader Asn1Reader, byteSize int, offset int) ([]byte, error) {
@@ -381,7 +375,7 @@ func ReadBigInt(reader Asn1Reader) (*big.Int, error) {
 	if err != nil {
 		return nil, err
 	}
-	readBytes, err := ReadExpectedBytes(reader, int(tagLength.CalculateValueLength().Int64()))
+	readBytes, err := readValue(reader, tagLength.CalculateValueLength())
 	if err != nil {
 		return nil, err
 	}
