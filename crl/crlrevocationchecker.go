@@ -39,15 +39,39 @@ type predefinedCRL struct {
 	description string
 }
 
-func (c *CRLRevocationChecker) IsRevoked(clientCertificate *x509.Certificate, verifiedChains [][]*x509.Certificate) (*core.RevocationStatus, error) {
-	if c.crlConfig.PredefinedCRLStrict {
-		// predefined CRLs apply to all client certificates, so while one of them can't be used
-		// no certificate can be checked completely
-		for _, predefined := range c.predefinedCRLs {
-			if err := c.crlRepository.CheckLoadedAndFresh(predefined.identifier); err != nil {
-				return nil, fmt.Errorf("predefined CRL %s can not be used (predefined_crl_strict): %w", predefined.description, err)
-			}
+// IsRevokedByPredefinedCRLs checks the certificate against the predefined CRLs (crl_urls,
+// crl_files) only, without CDP CRLs and without network access. They are configured on purpose,
+// often to revoke certificates the CA's OCSP responder doesn't know about, so in the prefer_*
+// modes they are always checked, also when OCSP has already answered.
+func (c *CRLRevocationChecker) IsRevokedByPredefinedCRLs(clientCertificate *x509.Certificate) (*core.RevocationStatus, error) {
+	if err := c.checkPredefinedCRLsUsable(); err != nil {
+		return nil, err
+	}
+	identifiers := make([]string, 0, len(c.predefinedCRLs))
+	for _, predefined := range c.predefinedCRLs {
+		identifiers = append(identifiers, predefined.identifier)
+	}
+	return c.crlRepository.IsRevokedIn(clientCertificate, identifiers)
+}
+
+// checkPredefinedCRLsUsable returns an error with predefined_crl_strict while a predefined CRL
+// is not loaded or not fresh: they apply to all client certificates, so while one of them can't
+// be used no certificate can be checked completely.
+func (c *CRLRevocationChecker) checkPredefinedCRLsUsable() error {
+	if !c.crlConfig.PredefinedCRLStrict {
+		return nil
+	}
+	for _, predefined := range c.predefinedCRLs {
+		if err := c.crlRepository.CheckLoadedAndFresh(predefined.identifier); err != nil {
+			return fmt.Errorf("predefined CRL %s can not be used (predefined_crl_strict): %w", predefined.description, err)
 		}
+	}
+	return nil
+}
+
+func (c *CRLRevocationChecker) IsRevoked(clientCertificate *x509.Certificate, verifiedChains [][]*x509.Certificate) (*core.RevocationStatus, error) {
+	if err := c.checkPredefinedCRLsUsable(); err != nil {
+		return nil, err
 	}
 
 	var locations *core.CRLLocations
