@@ -289,11 +289,16 @@ loaded again instead. The CRL meta info (issuer, `thisUpdate`, `nextUpdate`) is 
   `crlstore.DeleteLeftoverTempEntries`), but **only if not modified for an hour**
   (`crlstore.LeftoverMinAge`, newest time of the entry and its direct children). A download or
   update that is still running, of another configuration in the same `work_dir` or of the Caddy
-  next to a `caddy validate`, keeps writing and is never removed.
+  next to a `caddy validate`, keeps writing and is never removed. The daily storage cleanup (next
+  point) removes them as well, so they can't pile up in a crash loop.
 - **Unused configuration directories** are removed by `RevocationCheckerRepository.cleanUnusedStorage`
   (`storagecleanup.go`), 5 minutes after startup and then every 24 h, like Caddy's own storage
-  cleaning. Only directories whose name is a config hash (64 lowercase hex characters) are
-  considered, in the work dirs of all active configurations, and those of active configurations are
+  cleaning. Only directories whose name is a config hash (64 lowercase hex characters) **and that
+  were created by this plugin** are considered (`crlstore.IsStorageDir`): leveldb storage writes
+  a marker file `.caddy-revocation-validator` into every configuration directory it creates, and a
+  directory of an older version without marker is recognized by containing nothing but CRL
+  databases. A directory of another program with a 64 hex name is never touched. They're
+  considered in the work dirs of all active configurations, and those of active configurations are
   kept. Under the repository lock they're only **renamed** to `crl_unused_<hash>_tmp`, which is
   fast; they're removed after the lock is released, so handshakes don't stall. A rename target that
   can't be removed is a leftover and goes later. The cleanup doesn't happen in `Cleanup`, because Caddy calls that on every shutdown too, and

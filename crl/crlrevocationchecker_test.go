@@ -303,7 +303,7 @@ func TestProvisionSucceedsWhileAnotherProcessHoldsTheStore(t *testing.T) {
 	first := provision(t, cfg)
 	waitUntilLoaded(t, first, pki)
 	require.NoError(t, first.Cleanup())
-	stores, err := filepath.Glob(filepath.Join(cfg.WorkDir, "test", "*"))
+	stores, err := databaseDirs(filepath.Join(cfg.WorkDir, "test", "*"))
 	require.NoError(t, err)
 	require.Len(t, stores, 1)
 	lock, err := leveldb.OpenFile(stores[0], nil) // the other process
@@ -319,4 +319,19 @@ func TestProvisionSucceedsWhileAnotherProcessHoldsTheStore(t *testing.T) {
 
 	require.NoError(t, lock.Close()) // the other process is gone
 	waitUntilLoaded(t, second, pki)
+}
+
+// databaseDirs returns the directories matching pattern, without files such as the storage marker.
+func databaseDirs(pattern string) ([]string, error) {
+	matches, err := filepath.Glob(pattern)
+	if err != nil {
+		return nil, err
+	}
+	var dirs []string
+	for _, match := range matches {
+		if info, err := os.Stat(match); err == nil && info.IsDir() {
+			dirs = append(dirs, match)
+		}
+	}
+	return dirs, nil
 }

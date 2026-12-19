@@ -278,6 +278,7 @@ func (F LevelDbStoreFactory) CreateStore(identifier string, temporary bool) (CRL
 	if err != nil {
 		return nil, fmt.Errorf("could not create dirctory for crl storage in %s cause: %v", levelDBPath, err)
 	}
+	markStorageDir(finalBasePath, F.Logger)
 	db, err := openDbWithRetries(levelDBPath, F.Logger)
 	if err != nil {
 		return nil, fmt.Errorf("could not create leveldb store: %v", err)
