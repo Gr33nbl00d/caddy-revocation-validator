@@ -16,8 +16,6 @@ import (
 	"go.uber.org/zap"
 	"math/big"
 	"os"
-	"path/filepath"
-	"regexp"
 	"sync"
 	"time"
 )
@@ -705,42 +703,6 @@ func (R *Repository) verifyCRLSignature(result *crlreader.CRLReadResult, chains 
 			zap.String("signer", signer.Subject.String()))
 	}
 	return signatureCert, nil
-}
-
-func (R *Repository) DeleteTempFilesIfExist() {
-	repoDirBasePath, err := os.Stat(R.crlConfig.WorkDir)
-	if err != nil {
-		R.logger.Warn(fmt.Sprintf("Error while cleaning temp directory %s: %v", R.crlConfig.WorkDir, err))
-	}
-	err = filepath.Walk(R.crlConfig.WorkDir, func(path string, info os.FileInfo, err error) error {
-		if err != nil {
-			return err
-		}
-		if !os.SameFile(info, repoDirBasePath) {
-			R.deleteIfTempFileOrDir(path, info)
-		}
-		if info.IsDir() && !os.SameFile(info, repoDirBasePath) {
-			return filepath.SkipDir
-		}
-		return nil
-	})
-	if err != nil {
-		R.logger.Warn(fmt.Sprintf("Error while cleaning temp directory %s: %v", R.crlConfig.WorkDir, err))
-	}
-}
-
-func (R *Repository) deleteIfTempFileOrDir(path string, info os.FileInfo) {
-	matchString, err := regexp.MatchString("^crl_.*\\_tmp$", info.Name())
-	if err != nil {
-		//this can only happen if regex pattern is wrong
-		panic(err)
-	}
-	if matchString {
-		err := os.RemoveAll(path)
-		if err != nil {
-			R.logger.Warn(fmt.Sprintf("Error while removing temp file %s: %v", path, err))
-		}
-	}
 }
 
 func (R *Repository) getEntrySync(identifier string) *Entry {

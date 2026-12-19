@@ -15,8 +15,13 @@ import (
 	"time"
 
 	"github.com/gr33nbl00d/caddy-revocation-validator/config"
+	"github.com/gr33nbl00d/caddy-revocation-validator/core"
+	"github.com/gr33nbl00d/caddy-revocation-validator/crl/crlloader"
+	"github.com/gr33nbl00d/caddy-revocation-validator/crl/crlrepository"
+	"github.com/gr33nbl00d/caddy-revocation-validator/crl/crlstore"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
 )
 
 // crlServer serves a fresh CRL of the test CA that revokes the serials in revoked.
@@ -26,7 +31,9 @@ type crlServer struct {
 	requests atomic.Int32
 	failures atomic.Int32 // number of next requests answered with 503
 	delay    time.Duration
-	body     []byte // if set, served instead of a CRL
+	body     []byte       // if set, served instead of a CRL
+	expired  atomic.Bool  // serve a CRL whose nextUpdate has passed
+	status   atomic.Int32 // if set, every request is answered with this HTTP status
 	mutex    sync.Mutex
 	revoked  map[int64]bool
 }
@@ -55,6 +62,10 @@ func (s *crlServer) serve(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, "unavailable", http.StatusServiceUnavailable)
 		return
 	}
+	if code := s.status.Load(); code != 0 {
+		http.Error(w, "error", int(code))
+		return
+	}
 	if s.body != nil {
 		_, _ = w.Write(s.body)
 		return
@@ -65,10 +76,14 @@ func (s *crlServer) serve(w http.ResponseWriter, _ *http.Request) {
 		entries = append(entries, x509.RevocationListEntry{SerialNumber: big.NewInt(serial), RevocationTime: time.Now().Add(-time.Minute)})
 	}
 	s.mutex.Unlock()
+	thisUpdate, nextUpdate := time.Now().Add(-time.Minute), time.Now().Add(time.Hour)
+	if s.expired.Load() {
+		thisUpdate, nextUpdate = time.Now().Add(-2*time.Hour), time.Now().Add(-time.Hour)
+	}
 	der, err := x509.CreateRevocationList(rand.Reader, &x509.RevocationList{
 		Number:                    big.NewInt(time.Now().UnixNano()),
-		ThisUpdate:                time.Now().Add(-time.Minute),
-		NextUpdate:                time.Now().Add(time.Hour),
+		ThisUpdate:                thisUpdate,
+		NextUpdate:                nextUpdate,
 		RevokedCertificateEntries: entries,
 	}, s.pki.ca, s.pki.caKey)
 	if err != nil {
@@ -227,4 +242,91 @@ func TestCDPWithOnlyUnsupportedSchemes(t *testing.T) {
 	strict := provision(t, cdpConfig(t, pki, config.CRLFetchModeActively, true))
 	_, err = strict.IsRevoked(cert, pki.chains(cert))
 	assert.Error(t, err, "crl_cdp_strict denies, the CDP CRL can't be loaded")
+}
+
+func predefinedURLConfig(t *testing.T, pki *testPKI, url string) *config.CRLConfigParsed {
+	cfg := newConfig(t, pki, "", true)
+	cfg.CRLFiles = nil
+	cfg.CRLUrls = []string{url}
+	return cfg
+}
+
+func TestExpiredPredefinedCRLIsRetriedQuickly(t *testing.T) {
+	pki := newTestPKI(t)
+	server := newCRLServer(t, pki)
+	server.expired.Store(true) // the CA publishes late
+	cfg := predefinedURLConfig(t, pki, server.URL)
+	cfg.UpdateIntervalParsed = time.Hour // the regular update would come much too late
+	checker := provision(t, cfg)
+
+	require.Eventually(t, func() bool { return server.requests.Load() >= 1 }, 10*time.Second, 10*time.Millisecond)
+	_, err := checker.IsRevoked(pki.good, pki.chains(pki.good))
+	assert.ErrorContains(t, err, "expired", "strict mode denies while the predefined CRL is expired")
+
+	server.expired.Store(false) // the CA has published a new CRL
+	waitUntilLoaded(t, checker, pki)
+}
+
+func TestRetryDelayDoublesUpToUpdateInterval(t *testing.T) {
+	checker := &CRLRevocationChecker{crlConfig: &config.CRLConfigParsed{
+		PredefinedCRLRetryInterval: 10 * time.Second,
+		UpdateIntervalParsed:       30 * time.Minute,
+	}}
+	want := []time.Duration{10 * time.Second, 20 * time.Second, 40 * time.Second, 80 * time.Second, 160 * time.Second,
+		320 * time.Second, 640 * time.Second, 1280 * time.Second, 30 * time.Minute, 30 * time.Minute}
+	for failures, expected := range want {
+		assert.Equal(t, expected, checker.retryDelay(failures+1), "after %d failures", failures+1)
+	}
+	assert.Equal(t, 30*time.Minute, checker.retryDelay(1000), "no overflow")
+
+	checker.crlConfig.UpdateIntervalParsed = time.Second
+	assert.Equal(t, 10*time.Second, checker.retryDelay(3), "never below the retry interval")
+}
+
+func TestPredefinedCRLRetryBacksOff(t *testing.T) {
+	pki := newTestPKI(t)
+	server := newCRLServer(t, pki)
+	server.status.Store(http.StatusNotFound) // a permanent problem
+	cfg := predefinedURLConfig(t, pki, server.URL)
+	// shorter than one attempt (several internal retries), so the backoff must count from its end
+	cfg.PredefinedCRLRetryInterval = time.Second
+	// built directly, without background work: the test drives the watch itself
+	err, repository := crlrepository.NewCRLRepository(zap.NewNop(), cfg, crlstore.Map, "test")
+	require.NoError(t, err)
+	checker := &CRLRevocationChecker{crlConfig: cfg, logger: zap.NewNop(), crlRepository: repository}
+	require.NoError(t, checker.registerPredefinedCRLs([]*core.CRLLocations{{CRLUrl: server.URL}}, nil))
+	watch := make([]predefinedCRLWatch, 1)
+	chains := core.NewCertificateChains(nil, []*x509.Certificate{pki.ca})
+	attempts := func() int32 { return server.requests.Load() / crlloader.CRLLoaderRetryCount }
+
+	checker.watchPredefinedCRLs(watch, chains, true)
+	require.Equal(t, int32(1), attempts())
+	assert.Equal(t, 1, watch[0].failures)
+	firstDelay := time.Until(watch[0].nextAttempt)
+
+	checker.watchPredefinedCRLs(watch, chains, false)
+	assert.Equal(t, int32(1), attempts(), "no new download before the backoff has passed")
+
+	watch[0].nextAttempt = time.Now() // let the backoff pass
+	checker.watchPredefinedCRLs(watch, chains, false)
+	assert.Equal(t, int32(2), attempts())
+	assert.Equal(t, 2, watch[0].failures)
+	assert.Greater(t, time.Until(watch[0].nextAttempt), firstDelay, "the second delay is longer")
+
+	server.status.Store(0) // the problem is fixed
+	watch[0].nextAttempt = time.Now()
+	checker.watchPredefinedCRLs(watch, chains, false)
+	assert.Equal(t, 0, watch[0].failures, "the backoff resets once the CRL is usable")
+	assert.NoError(t, checker.crlRepository.CheckLoadedAndFresh(checker.predefinedCRLs[0].identifier))
+}
+
+func TestPredefinedCRLIsDownloadedOnceAtStartup(t *testing.T) {
+	pki := newTestPKI(t)
+	server := newCRLServer(t, pki)
+	checker := provision(t, predefinedURLConfig(t, pki, server.URL))
+
+	waitUntilLoaded(t, checker, pki)
+	time.Sleep(300 * time.Millisecond) // time for a second, redundant download
+
+	assert.Equal(t, int32(1), server.requests.Load())
 }

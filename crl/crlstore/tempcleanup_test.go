@@ -4,26 +4,59 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 )
 
+// age sets the modification time of path and its direct children into the past.
+func age(t *testing.T, path string, by time.Duration) {
+	old := time.Now().Add(-by)
+	if entries, err := os.ReadDir(path); err == nil {
+		for _, entry := range entries {
+			require.NoError(t, os.Chtimes(filepath.Join(path, entry.Name()), old, old))
+		}
+	}
+	require.NoError(t, os.Chtimes(path, old, old))
+}
+
 func TestDeleteLeftoverTempEntries(t *testing.T) {
 	dir := t.TempDir()
-	tempDir := filepath.Join(dir, "crl_1234_tmp")
-	require.NoError(t, os.MkdirAll(filepath.Join(tempDir, "db"), 0700))
-	tempFile := filepath.Join(dir, "crl_5678_tmp")
-	require.NoError(t, os.WriteFile(tempFile, []byte("x"), 0600))
+	oldDir := filepath.Join(dir, "crl_1234_tmp")
+	require.NoError(t, os.MkdirAll(filepath.Join(oldDir, "db"), 0700))
+	age(t, oldDir, 2*LeftoverMinAge)
+	oldFile := filepath.Join(dir, "crl_5678_tmp")
+	require.NoError(t, os.WriteFile(oldFile, []byte("x"), 0600))
+	age(t, oldFile, 2*LeftoverMinAge)
+	running := filepath.Join(dir, "crl_running_tmp")
+	require.NoError(t, os.WriteFile(running, []byte("x"), 0600))
 	store := filepath.Join(dir, "0123abcd")
 	require.NoError(t, os.MkdirAll(store, 0700))
+	age(t, store, 2*LeftoverMinAge)
 
 	DeleteLeftoverTempEntries(dir, zap.NewNop())
 
-	assert.NoDirExists(t, tempDir)
-	assert.NoFileExists(t, tempFile)
+	assert.NoDirExists(t, oldDir)
+	assert.NoFileExists(t, oldFile)
+	assert.FileExists(t, running, "a download that is still being written is kept")
 	assert.DirExists(t, store, "stores are kept")
+}
+
+func TestDeleteLeftoverTempEntriesKeepsDirectoryWithRecentFiles(t *testing.T) {
+	dir := t.TempDir()
+	building := filepath.Join(dir, "crl_building_tmp")
+	require.NoError(t, os.MkdirAll(building, 0700))
+	age(t, building, 2*LeftoverMinAge)
+	// a database that is still being built adds files, the directory itself may look old
+	require.NoError(t, os.WriteFile(filepath.Join(building, "000001.log"), []byte("x"), 0600))
+	old := time.Now().Add(-2 * LeftoverMinAge)
+	require.NoError(t, os.Chtimes(building, old, old))
+
+	DeleteLeftoverTempEntries(dir, zap.NewNop())
+
+	assert.DirExists(t, building)
 }
 
 func TestDeleteLeftoverTempEntriesMissingDir(t *testing.T) {

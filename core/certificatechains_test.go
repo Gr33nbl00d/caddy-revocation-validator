@@ -641,3 +641,10 @@ func generateCertificateWithKeyID(commonName string, keyID []byte) (*x509.Certif
 	}
 	return x509.ParseCertificate(der)
 }
+
+func TestFindCertificateIssuerCandidatesWithoutChains(t *testing.T) {
+	issuer := &pkix.RDNSequence{}
+	candidates, err := FindCertificateIssuerCandidates(issuer, nil, x509.ECDSA, nil)
+	assert.NoError(t, err)
+	assert.Empty(t, candidates)
+}

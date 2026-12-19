@@ -173,20 +173,3 @@ func TestBrokenCRLFiles(t *testing.T) {
 		})
 	}
 }
-
-func TestDeleteTempFilesIfExist(t *testing.T) {
-	repo := fileRepository(t, crlstore.Map)
-	workDir := repo.crlConfig.WorkDir
-	download := filepath.Join(workDir, "crl_123_tmp")
-	require.NoError(t, os.WriteFile(download, []byte("x"), 0600))
-	tempDir := filepath.Join(workDir, "crl_456_tmp")
-	require.NoError(t, os.MkdirAll(filepath.Join(tempDir, "db"), 0700))
-	other := filepath.Join(workDir, "keep.crl")
-	require.NoError(t, os.WriteFile(other, []byte("x"), 0600))
-
-	repo.DeleteTempFilesIfExist()
-
-	assert.NoFileExists(t, download)
-	assert.NoDirExists(t, tempDir)
-	assert.FileExists(t, other)
-}

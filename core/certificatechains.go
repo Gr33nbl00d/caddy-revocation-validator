@@ -103,6 +103,9 @@ func NewCertificateChainsFromEntry(chainEntry *CertificateChainEntry) *Certifica
 // have issuer as its subject name (RFC 5280 section 6.1.3). Otherwise a CRL or certificate could
 // name one issuer and point its key identifier at any other certificate in the chains.
 func FindCertificateIssuerCandidates(issuer *pkix.RDNSequence, extensions *[]pkix.Extension, algorithmID x509.PublicKeyAlgorithm, chains *CertificateChains) ([]*CertificateChainEntry, error) {
+	if chains == nil {
+		return nil, nil
+	}
 	keyIdentifierExtension := extensionsupport.FindExtension(extensionsupport.OidCertExtAuthorityKeyId, extensions)
 	if keyIdentifierExtension == nil {
 		return findCertificateCandidatesByIssuerAndAlgorithm(issuer, algorithmID, chains)
