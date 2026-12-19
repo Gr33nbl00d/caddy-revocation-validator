@@ -9,6 +9,7 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -172,4 +173,56 @@ func TestBrokenCRLFiles(t *testing.T) {
 			assert.False(t, repo.IsLoaded(identifier))
 		})
 	}
+}
+
+func TestReserveReloadLimitsOnDemandReloads(t *testing.T) {
+	repo := fileRepository(t, crlstore.Map)
+	repo.crlConfig.PredefinedCRLRetryInterval = time.Hour
+	entry := &Entry{entryLock: &sync.RWMutex{}}
+
+	assert.True(t, repo.reserveReload(entry), "the first reload may start")
+	assert.False(t, repo.reserveReload(entry), "further reloads wait for the interval")
+
+	entry.nextOnDemandReload = time.Now().Add(-time.Second)
+	assert.True(t, repo.reserveReload(entry), "after the interval the next reload may start")
+}
+
+func TestRememberChains(t *testing.T) {
+	repo := fileRepository(t, crlstore.Map)
+	entry := &Entry{entryLock: &sync.RWMutex{}}
+	chains := core.NewCertificateChains(nil, []*x509.Certificate{{}})
+
+	repo.rememberChains(entry, chains)
+	assert.Same(t, chains, entry.Chains)
+
+	repo.rememberChains(entry, nil)
+	repo.rememberChains(entry, &core.CertificateChains{})
+	assert.Same(t, chains, entry.Chains, "empty chains don't replace known ones")
+}
+
+func TestUpdateCRLsAndCheckLoadedAndFresh(t *testing.T) {
+	ca := newTestCert(t, caTemplate("Update CA", x509.KeyUsageCertSign|x509.KeyUsageCRLSign), nil)
+	repo := fileRepository(t, crlstore.Map)
+	path := writeTestCRL(t, ca, crlOptions{})
+	identifier, _, err := repo.RegisterCRL(&core.CRLLocations{CRLFile: path}, core.NewCertificateChains(nil, []*x509.Certificate{ca.cert}))
+	require.NoError(t, err)
+	assert.ErrorIs(t, repo.CheckLoadedAndFresh(identifier), errCRLNotLoaded)
+	assert.ErrorIs(t, repo.CheckLoadedAndFresh("unknown"), errCRLNotLoaded)
+
+	repo.UpdateCRLs() // loads entries that are not loaded yet, with their remembered chains
+	assert.NoError(t, repo.CheckLoadedAndFresh(identifier))
+
+	// the CA publishes a CRL that lists serial 1
+	writeTestCRLTo(t, path, ca, crlOptions{revoked: 1})
+	repo.UpdateCRLs()
+	status, err := repo.IsRevoked(clientOf(t, ca, 1), nil)
+	require.NoError(t, err)
+	assert.True(t, status.Revoked, "the regular update replaced the CRL")
+}
+
+// writeTestCRLTo writes a CRL like writeTestCRL, to the given path and with a later thisUpdate.
+func writeTestCRLTo(t *testing.T, path string, ca *testCert, o crlOptions) {
+	data, err := os.ReadFile(writeTestCRL(t, ca, o))
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(path, data, 0600))
 }

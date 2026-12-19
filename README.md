@@ -422,10 +422,6 @@ Some features are still missing:
 * Export metrics through Caddy's Prometheus metrics, for example the age and `nextUpdate` of each CRL, failed downloads and retries, and OCSP response times
 * Add a section "Recommended settings" to this README that explains when to enable the strict options (`crl_cdp_strict`, `ocsp_aia_strict`), and the trade-off between availability and security. The defaults allow a connection when the revocation status can't be determined
 
-Some technical debt:
-
-* Add fuzz tests (Go native fuzzing) for the ASN.1 and streaming CRL parser, which processes CRLs downloaded over plain HTTP
-
 Known limitation:
 
 * Revocation is checked during the TLS handshake. Connections that are already established stay open when their client certificate is revoked later.

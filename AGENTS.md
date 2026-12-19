@@ -30,6 +30,8 @@ go test ./... -covermode=atomic -coverprofile=coverage.out
 go test ./... -coverpkg=./... -coverprofile=coverage.out   # coverage including what the integration test reaches
 go test ./integration -v                       # integration tests with a real Caddy (about 10s)
 go test -short ./...                           # skips the integration tests and the large CRL test
+go test -run '^$' -fuzz=FuzzReadCRL -fuzztime=5m ./crl/crlreader     # fuzz the CRL parser
+go test -run '^$' -fuzz=FuzzVerifyResponse -fuzztime=5m ./ocsp      # fuzz the OCSP response validation
 go vet ./...
 ```
 
@@ -115,6 +117,11 @@ This plugin decides who gets access. When you change `ocsp/`, `crl/crlrepository
 ### Don't
 - Don't load whole CRLs into memory in the reader/parser. The streaming design exists for
   CRLs with millions of entries.
+- Code that parses downloaded data (`core/asn1parser`, `crl/crlreader`, `ocsp/responseverifier.go`)
+  must never panic or allocate based on an unchecked length from the input. Read element values
+  through `asn1parser.readValue`/`ReadExpectedBytes`, which enforce `MaxElementLength`. After a
+  change there, run the fuzzers for a few minutes. Inputs that reach new code paths can be copied
+  from `$(go env GOCACHE)/fuzz/...` into `testdata/fuzz` as regression corpus.
 - Don't commit `coverage.out`, `testReport.json` or `.idea/` (they're in `.gitignore`).
 - Don't fix the issues in `docs/ARCHITECTURE.md` → *Known issues* as a side effect of
   other work. Fix each one in its own change, with tests.

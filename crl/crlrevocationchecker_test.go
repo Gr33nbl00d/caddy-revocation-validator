@@ -335,3 +335,27 @@ func databaseDirs(pattern string) ([]string, error) {
 	}
 	return dirs, nil
 }
+
+func TestIsRevokedByPredefinedCRLs(t *testing.T) {
+	pki := newTestPKI(t)
+	crlFile := filepath.Join(t.TempDir(), "ca.crl")
+	pki.writeCRL(t, crlFile)
+	checker := provision(t, newConfig(t, pki, crlFile, true))
+	waitUntilLoaded(t, checker, pki)
+
+	status, err := checker.IsRevokedByPredefinedCRLs(pki.revoked)
+	require.NoError(t, err)
+	assert.True(t, status.Revoked)
+	status, err = checker.IsRevokedByPredefinedCRLs(pki.good)
+	require.NoError(t, err)
+	assert.False(t, status.Revoked)
+	assert.True(t, status.Determined)
+}
+
+func TestIsRevokedByPredefinedCRLsStrict(t *testing.T) {
+	pki := newTestPKI(t)
+	checker := provision(t, newConfig(t, pki, filepath.Join(t.TempDir(), "missing.crl"), true))
+
+	_, err := checker.IsRevokedByPredefinedCRLs(pki.good)
+	assert.ErrorContains(t, err, "predefined_crl_strict")
+}
