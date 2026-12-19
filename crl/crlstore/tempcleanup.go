@@ -74,3 +74,48 @@ func lastModified(path string) time.Time {
 	}
 	return newest
 }
+
+// StorageMarker is the name of the file that marks a configuration directory
+// (work_dir/<config hash>) as created by this plugin, so that only such directories are removed
+// when they are no longer used.
+const StorageMarker = ".caddy-revocation-validator"
+
+// markStorageDir creates the marker file in dir if it is missing.
+func markStorageDir(dir string, logger *zap.Logger) {
+	marker := filepath.Join(dir, StorageMarker)
+	if _, err := os.Stat(marker); err == nil {
+		return
+	}
+	content := []byte("CRL storage of the Caddy revocation validator. Removed automatically when no configuration uses it.\n")
+	if err := os.WriteFile(marker, content, 0600); err != nil {
+		logger.Warn("could not mark crl storage directory", zap.String("dir", dir), zap.Error(err))
+	}
+}
+
+// IsStorageDir reports whether dir was created by this plugin: it has the marker file, or it
+// was created by an older version without marker and contains nothing but CRL databases
+// (directories named like location identifiers or temporary names, at least one of them a
+// leveldb database).
+func IsStorageDir(dir string) bool {
+	if _, err := os.Stat(filepath.Join(dir, StorageMarker)); err == nil {
+		return true
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) == 0 {
+		return false
+	}
+	databases := 0
+	for _, entry := range entries {
+		if !entry.IsDir() || !(locationIdentifierPattern.MatchString(entry.Name()) || IsTempName(entry.Name())) {
+			return false
+		}
+		if _, err := os.Stat(filepath.Join(dir, entry.Name(), "CURRENT")); err == nil {
+			databases++
+		}
+	}
+	return databases > 0
+}
+
+// locationIdentifierPattern matches the directory names of CRL databases (hex SHA-256 of the
+// CRL location).
+var locationIdentifierPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)

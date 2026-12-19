@@ -54,7 +54,7 @@ func TestFailedProvisioningClosesStores(t *testing.T) {
 	err := RevocationCheckerRepositoryInstance.Provision(caddy.Context{}, zap.NewNop(), parsed)
 	require.Error(t, err)
 
-	stores, err := filepath.Glob(filepath.Join(dir, "*", "*"))
+	stores, err := databaseDirs(filepath.Join(dir, "*", "*"))
 	require.NoError(t, err)
 	require.NotEmpty(t, stores)
 	for _, store := range stores {
@@ -160,4 +160,19 @@ func TestCleanupRemovesCheckerFromRepository(t *testing.T) {
 	require.NoError(t, RevocationCheckerRepositoryInstance.Cleanup(parsed))
 	_, present = RevocationCheckerRepositoryInstance.crlRevocationCheckerRepository[parsed.ConfigHash]
 	assert.False(t, present, "removed, not set to nil")
+}
+
+// databaseDirs returns the directories matching pattern, without files such as the storage marker.
+func databaseDirs(pattern string) ([]string, error) {
+	matches, err := filepath.Glob(pattern)
+	if err != nil {
+		return nil, err
+	}
+	var dirs []string
+	for _, match := range matches {
+		if info, err := os.Stat(match); err == nil && info.IsDir() {
+			dirs = append(dirs, match)
+		}
+	}
+	return dirs, nil
 }

@@ -195,7 +195,7 @@ Certificate Revocation List Configuration (Optional)
 Configures the working directory for temporary CRL downloads and for disk based persistent CRLs
 
 With `storage_type disk` every revocation configuration stores its CRLs in its own subdirectory (named after a hash of the configuration), so they survive restarts.
-When the configuration changes, a new subdirectory is created. Subdirectories that no active configuration uses any more are removed automatically, first a few minutes after startup and then once a day.
+When the configuration changes, a new subdirectory is created. Subdirectories that no active configuration uses any more are removed automatically, first a few minutes after startup and then once a day. Only subdirectories created by this plugin are removed: they contain a marker file `.caddy-revocation-validator` (or, from older versions, nothing but CRL databases).
 Leftovers of interrupted CRL downloads and updates are removed in the background, once they have not been modified for an hour, so downloads that are still running are never touched.
 `caddy validate` can be run next to a running Caddy: a CRL store that is locked by the running Caddy is not an error.
 

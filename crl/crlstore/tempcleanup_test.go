@@ -62,3 +62,14 @@ func TestDeleteLeftoverTempEntriesKeepsDirectoryWithRecentFiles(t *testing.T) {
 func TestDeleteLeftoverTempEntriesMissingDir(t *testing.T) {
 	assert.NotPanics(t, func() { DeleteLeftoverTempEntries(filepath.Join(t.TempDir(), "missing"), zap.NewNop()) })
 }
+
+func TestLevelDbStoreMarksItsConfigurationDirectory(t *testing.T) {
+	workDir := t.TempDir()
+	factory := LevelDbStoreFactory{Serializer: ASN1Serializer{}, BasePath: workDir, Logger: zap.NewNop(), ConfigHash: "confighash"}
+	store, err := factory.CreateStore("identifier", false)
+	require.NoError(t, err)
+	defer store.Close()
+
+	assert.FileExists(t, filepath.Join(workDir, "confighash", StorageMarker))
+	assert.True(t, IsStorageDir(filepath.Join(workDir, "confighash")))
+}

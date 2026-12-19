@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/gr33nbl00d/caddy-revocation-validator/crl/crlstore"
 	"go.uber.org/zap"
 )
 
@@ -56,6 +57,11 @@ func (c *RevocationCheckerRepository) startStorageCleanup(logger *zap.Logger) {
 // other instances would look unused. The worst case of removing a directory too early is that
 // its CRLs are downloaded again.
 func (c *RevocationCheckerRepository) cleanUnusedStorage(logger *zap.Logger) {
+	// leftovers of interrupted downloads and updates are removed at startup only once they are an
+	// hour old; in a crash loop they could pile up, so they are removed here too
+	for _, dir := range c.leftoverDirs() {
+		crlstore.DeleteLeftoverTempEntries(dir, logger)
+	}
 	for _, path := range c.detachUnusedStorage(logger) {
 		// outside the lock: removing large databases takes a while, and handshakes need the lock
 		if err := os.RemoveAll(path); err != nil {
@@ -98,6 +104,10 @@ func (c *RevocationCheckerRepository) detachUnusedStorage(logger *zap.Logger) []
 			if !dirEntry.IsDir() || !configDirPattern.MatchString(name) || active[name] {
 				continue
 			}
+			if !crlstore.IsStorageDir(filepath.Join(workDir, name)) {
+				// not created by this plugin, for example another program in a shared directory
+				continue
+			}
 			path := filepath.Join(workDir, name)
 			// a name the leftover removal recognizes, in case the removal below fails
 			removing := filepath.Join(workDir, "crl_unused_"+name+"_tmp")
@@ -109,4 +119,31 @@ func (c *RevocationCheckerRepository) detachUnusedStorage(logger *zap.Logger) []
 		}
 	}
 	return detached
+}
+
+// leftoverDirs returns the work dirs of the active configurations and their configuration
+// directories, where temporary files of downloads and updates are created.
+func (c *RevocationCheckerRepository) leftoverDirs() []string {
+	c.repositoryMutex.RLock()
+	defer c.repositoryMutex.RUnlock()
+	seen := make(map[string]bool)
+	var dirs []string
+	add := func(dir string) {
+		if !seen[dir] {
+			seen[dir] = true
+			dirs = append(dirs, dir)
+		}
+	}
+	for hash, entry := range c.crlRevocationCheckerRepository {
+		if entry == nil || entry.ParsedRevocationConfig == nil || entry.ParsedRevocationConfig.CRLConfigParsed == nil {
+			continue
+		}
+		workDir := entry.ParsedRevocationConfig.CRLConfigParsed.WorkDir
+		if workDir == "" {
+			continue
+		}
+		add(filepath.Clean(workDir))
+		add(filepath.Join(filepath.Clean(workDir), hash))
+	}
+	return dirs
 }
