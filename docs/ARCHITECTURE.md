@@ -106,9 +106,17 @@ flowchart TD
 Only the **leaf** of the **first** verified chain is checked. Intermediates are not checked for
 revocation.
 
+**Predefined CRLs come first** (`RevocationChecker.checkPredefinedCRLs`). In `prefer_ocsp` and
+`prefer_crl`, the CRLs from `crl_urls`/`crl_files` are checked before the loop above, locally and
+without any download (`CRLRevocationChecker.IsRevokedByPredefinedCRLs`, including
+`predefined_crl_strict`). A certificate listed in them is denied even if OCSP would say "good": they
+are configured on purpose, often to revoke what the CA's OCSP doesn't know about. The preference and
+fallback only decide between OCSP and the CRLs of the certificate's CDP. In `crl_only` they are part
+of the CRL method anyway, and `ocsp_only` ignores all CRLs.
+
 A strict flag only applies when its method runs. With `prefer_ocsp` and a "good" OCSP answer, the
-CRL is never consulted, so `crl_cdp_strict` doesn't apply to that handshake, and CDP CRLs are not
-registered or downloaded by it.
+CDP CRL is never consulted, so `crl_cdp_strict` doesn't apply to that handshake, and CDP CRLs are
+not registered or downloaded by it.
 
 ## 5. OCSP (`ocsp/ocsprevocationchecker.go`)
 
@@ -232,7 +240,13 @@ Repository (crl/crlrepository)          map[locationID]*Entry, each Entry has it
   (`extensionsupport.CheckForCriticalUnhandledCRLExtensions`; only AKI and CRL Number count as
   handled).
 - Returns a `CRLReadResult` (issuer, extensions, computed digest, signature) that is used for
-  signature verification afterwards.
+  signature verification afterwards. The CRL's Authority Key Identifier is kept in the extended
+  meta info (§6.8).
+- **Untrusted input.** The CRL is read before its signature is checked, usually after a download
+  over plain HTTP. Every element value is read through `asn1parser.readValue`/`ReadExpectedBytes`,
+  which reject lengths that don't fit in `int64`, are negative or exceed `MaxElementLength`
+  (1 MiB). The revoked entries are streamed, so no single element is large. `ReadCRL` turns a panic
+  into a "malformed crl" error. The reader is fuzzed (`FuzzReadCRL`, §10).
 
 ### 6.5 Signature verification (`verifyCRLSignature` in `crlrepository.go`)
 - Candidate signers come from `core.NewIssuerCertificateChains`: the client's verified chains
@@ -324,8 +338,13 @@ It checks the certificate's issuerDN + serial against **every loaded CRL in the 
 just the one from its CDP. The first hit means revoked. Entries that are not `Loaded` are skipped.
 
 The result is **determined** (a trustworthy "good") only if at least one loaded CRL has the same
-issuer DN as the certificate **and is fresh**. The issuer and dates come from the CRL meta info
-(`#META#`). Otherwise the result is **undetermined**, for example with no CRL, only CRLs from
+issuer DN as the certificate, **was signed with the key that issued the certificate**, and **is
+fresh**. The issuer and dates come from the CRL meta info (`#META#`). The key is compared by
+`signedWithKeyOf`: the certificate's Authority Key Identifier must match the CRL's own AKI (kept in
+the extended meta info, `#META#_EXT`), or else the Subject Key Identifier of the CRL's verified
+signer. A CA can have several keys under one name, for example after a key renewal (with Microsoft
+AD CS `CA.crl` and `CA(1).crl`), and the CRL of one key says nothing about certificates of another.
+Without these identifiers only the name is compared, as RFC 5280 allows. Otherwise the result is **undetermined**, for example with no CRL, only CRLs from
 other issuers, a CDP CRL that is still loading, or an expired CRL. A failed CDP download in
 non-strict mode also ends up undetermined unless another CRL from the same issuer is loaded.
 
@@ -397,6 +416,8 @@ Fix each one in its own change, with tests.
 | `crl/crlrepository` (edge cases) | yes | `crledgecases_test.go`: 20000-entry CRL (map and leveldb), empty, PEM, unknown critical/non-critical extensions, broken files |
 | fuzzing | yes | `FuzzReadCRL` (`crl/crlreader`, with a regression corpus in `testdata/fuzz`) and `FuzzVerifyResponse` (`ocsp`). Their seeds and corpus run with every `go test`, the fuzzers themselves with `-fuzz` (see AGENTS.md) |
 | `ocsp` (edge cases) | yes | `ocspedgecases_test.go`: unusable responses fall back to the next responder, error statuses, issuer missing from the chain, non-HTTP responders, answers for another CA |
+| `crl/crlrepository` (storage and keys) | yes | `storesafety_test.go`: a CRL with an invalid signature is never stored (also across restarts), a verified CRL survives restarts, stored CRLs without verified signer are not trusted in `verify` mode, recovery after a failed store swap. `keyrenewal_test.go`: the CRL of a renewed CA key doesn't cover certificates of the old key, key identifiers survive restarts. `crlsignerrollover_test.go`: signer key rollover |
+| root (certificate files) | yes | `certfile_test.go`: PEM, DER, bundles, other PEM blocks, errors |
 | root (config) | yes | `configparser_test.go`: every invalid value, defaults, config hash, `work_dir` validation |
 | `core/...` | yes | asn1, hashing, pemreader, signature strategies, chains |
 | `crl/crlloader` | yes | slow (~10 s) because of the retry delays |
