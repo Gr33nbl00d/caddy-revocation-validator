@@ -1,3 +1,5 @@
 # Autodetect text files
 * text=auto
 testdata/* binary
+# fuzz corpora: Go reads them byte by byte, no line ending conversion
+**/testdata/fuzz/** -text
