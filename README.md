@@ -405,12 +405,8 @@ Instead of the standard JSON config, this plugin can also be configured via [cad
 
 Some features are still missing:
 
-* LDAP Support for CDPs in CRLs is missing
+* Revocation checking of intermediate CA certificates. Only the client certificate is checked today. Planned as option `revocation_check_scope` (`leaf` or `chain`, default `leaf`)
+* LDAP Support for CDPs in CRLs is missing (`ldap://` CDP entries are skipped)
 * Allow overriding of OCSP locations and CRL locations via config
 * Support AIA extension to retrieve certificate from url if defined (CRL+OCSP)
-* OCSP Caching is not fully compliant with RFC 5019 Setion 6 - Caching Recommendations as HTTP caching directives are not used
-
-Some technical debt:
-
-* Improve Unit Test coverage to 80%
-* Add automatic Integration Tests
+* OCSP Caching is not fully compliant with RFC 5019 Section 6 - Caching Recommendations as HTTP caching directives are not used
