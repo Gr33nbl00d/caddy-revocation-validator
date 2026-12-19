@@ -174,3 +174,55 @@ func TestCaddyfileCDPStrictInvalidValue(t *testing.T) {
 	}`)
 	assert.ErrorContains(t, err, "invalid value for crl_cdp_strict")
 }
+
+func TestCaddyfileCRLConfigOptionsNeedAValue(t *testing.T) {
+	for _, option := range []string{"work_dir", "storage_type", "update_interval", "signature_validation_mode",
+		"crl_url", "crl_file", "trusted_signature_cert_file", "predefined_crl_strict", "predefined_crl_retry_interval",
+		"download_idle_timeout", "download_max_duration"} {
+		t.Run(option, func(t *testing.T) {
+			_, err := unmarshal(t, "revocation {\n crl_config {\n "+option+"\n }\n}")
+			assert.Error(t, err, "%s without a value", option)
+		})
+	}
+	for _, option := range []string{"default_cache_duration", "trusted_responder_cert_file", "ocsp_aia_strict", "request_timeout"} {
+		t.Run(option, func(t *testing.T) {
+			_, err := unmarshal(t, "revocation {\n ocsp_config {\n "+option+"\n }\n}")
+			assert.Error(t, err, "%s without a value", option)
+		})
+	}
+	for _, option := range []string{"crl_fetch_mode", "crl_cdp_strict"} {
+		t.Run(option, func(t *testing.T) {
+			_, err := unmarshal(t, "revocation {\n crl_config {\n cdp_config {\n "+option+"\n }\n }\n}")
+			assert.Error(t, err, "%s without a value", option)
+		})
+	}
+	_, err := unmarshal(t, "revocation {\n mode\n}")
+	assert.Error(t, err, "mode without a value")
+	_, err = unmarshal(t, "revocation {\n unknown_option x\n}")
+	assert.ErrorContains(t, err, "unknown subdirective")
+	_, err = unmarshal(t, "revocation {\n crl_config {\n unknown_option x\n }\n}")
+	assert.ErrorContains(t, err, "unknown subdirective")
+	_, err = unmarshal(t, "revocation {\n ocsp_config {\n unknown_option x\n }\n}")
+	assert.ErrorContains(t, err, "unknown subdirective")
+}
+
+func TestCaddyfileRepeatedListOptions(t *testing.T) {
+	validator, err := unmarshal(t, `revocation {
+		crl_config {
+			crl_url http://a/1.crl
+			crl_url http://a/2.crl
+			crl_file /c/1.crl
+			trusted_signature_cert_file /c/ca1.pem
+			trusted_signature_cert_file /c/ca2.pem
+		}
+		ocsp_config {
+			trusted_responder_cert_file /c/r1.pem
+			trusted_responder_cert_file /c/r2.pem
+		}
+	}`)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"http://a/1.crl", "http://a/2.crl"}, validator.CRLConfig.CRLUrls)
+	assert.Equal(t, []string{"/c/1.crl"}, validator.CRLConfig.CRLFiles)
+	assert.Equal(t, []string{"/c/ca1.pem", "/c/ca2.pem"}, validator.CRLConfig.TrustedSignatureCertsFiles)
+	assert.Equal(t, []string{"/c/r1.pem", "/c/r2.pem"}, validator.OCSPConfig.TrustedResponderCertsFiles)
+}

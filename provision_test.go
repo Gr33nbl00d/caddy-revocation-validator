@@ -176,3 +176,19 @@ func databaseDirs(pattern string) ([]string, error) {
 	}
 	return dirs, nil
 }
+
+func TestModuleVerifyClientCertificate(t *testing.T) {
+	validator := &CertRevocationValidator{Mode: "disabled"}
+	require.NoError(t, validator.Provision(caddy.Context{}))
+	defer func() { _ = validator.Cleanup() }()
+
+	cert := &x509.Certificate{SerialNumber: big.NewInt(1)}
+	assert.NoError(t, validator.VerifyClientCertificate(nil, [][]*x509.Certificate{{cert}}))
+	assert.NoError(t, validator.VerifyClientCertificate(nil, nil), "without verified chains nothing is checked")
+}
+
+func TestModuleVerifyWithoutProvisionedChecker(t *testing.T) {
+	validator := &CertRevocationValidator{parsedRevocationConfig: &ParsedRevocationConfig{ConfigHash: "never-provisioned"}}
+	cert := &x509.Certificate{SerialNumber: big.NewInt(1)}
+	assert.Error(t, validator.VerifyClientCertificate(nil, [][]*x509.Certificate{{cert}}))
+}

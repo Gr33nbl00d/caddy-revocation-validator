@@ -73,3 +73,39 @@ func TestLevelDbStoreMarksItsConfigurationDirectory(t *testing.T) {
 	assert.FileExists(t, filepath.Join(workDir, "confighash", StorageMarker))
 	assert.True(t, IsStorageDir(filepath.Join(workDir, "confighash")))
 }
+
+func TestIsStorageDir(t *testing.T) {
+	id := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	tests := []struct {
+		name  string
+		setup func(dir string)
+		want  bool
+	}{
+		{"marker", func(dir string) { _ = os.WriteFile(filepath.Join(dir, StorageMarker), nil, 0600) }, true},
+		{"legacy database without marker", func(dir string) {
+			_ = os.MkdirAll(filepath.Join(dir, id), 0700)
+			_ = os.WriteFile(filepath.Join(dir, id, "CURRENT"), []byte("x"), 0600)
+		}, true},
+		{"legacy database with a temporary copy", func(dir string) {
+			_ = os.MkdirAll(filepath.Join(dir, id), 0700)
+			_ = os.WriteFile(filepath.Join(dir, id, "CURRENT"), []byte("x"), 0600)
+			_ = os.MkdirAll(filepath.Join(dir, "crl_1_tmp"), 0700)
+		}, true},
+		{"empty", func(string) {}, false},
+		{"foreign file", func(dir string) { _ = os.WriteFile(filepath.Join(dir, "data"), []byte("x"), 0600) }, false},
+		{"subdirectory without database", func(dir string) { _ = os.MkdirAll(filepath.Join(dir, id), 0700) }, false},
+		{"foreign subdirectory next to a database", func(dir string) {
+			_ = os.MkdirAll(filepath.Join(dir, id), 0700)
+			_ = os.WriteFile(filepath.Join(dir, id, "CURRENT"), []byte("x"), 0600)
+			_ = os.MkdirAll(filepath.Join(dir, "photos"), 0700)
+		}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			tt.setup(dir)
+			assert.Equal(t, tt.want, IsStorageDir(dir))
+		})
+	}
+	assert.False(t, IsStorageDir(filepath.Join(t.TempDir(), "missing")))
+}
