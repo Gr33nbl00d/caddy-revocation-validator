@@ -1,6 +1,7 @@
 package crlrepository
 
 import (
+	"bytes"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"errors"
@@ -48,6 +49,10 @@ type Entry struct {
 	locations  *core.CRLLocations
 	// metaInfo caches the meta info of the CRL in CRLStore; nil if it is not loaded
 	metaInfo *crlreader.CRLMetaInfo
+	// crlKeyID and signerKeyID identify the key that signed the CRL: the key identifier of the
+	// CRL's Authority Key Identifier, and the Subject Key Identifier of its verified signer
+	crlKeyID    []byte
+	signerKeyID []byte
 }
 
 func NewCRLRepository(logger *zap.Logger, crlConfig *config.CRLConfigParsed, storeType crlstore.StoreType, configHash string) (error, *Repository) {
@@ -151,6 +156,9 @@ func (R *Repository) tryUpdateSignatureCertFromChain(entry *Entry, chains *core.
 				return
 			}
 			entry.LastUpdateSignatureVerifyFailed = false
+			if signature.Certificate != nil {
+				entry.signerKeyID = signature.Certificate.SubjectKeyId
+			}
 		}
 	}
 }
@@ -279,7 +287,7 @@ func (R *Repository) swapStore(entry *Entry, newStore crlstore.CRLStore) error {
 		entry.metaInfo = nil
 		return fmt.Errorf("could not replace crl store, it is recreated on the next load: %w", err)
 	}
-	entry.metaInfo = readMetaInfo(entry.CRLStore)
+	cacheStoreInfo(entry)
 	return nil
 }
 
@@ -326,7 +334,7 @@ func (R *Repository) ensureStore(entry *Entry) error {
 		return nil
 	}
 	entry.Loaded = true
-	entry.metaInfo = readMetaInfo(store)
+	cacheStoreInfo(entry)
 	return nil
 }
 
@@ -388,7 +396,7 @@ func (R *Repository) IsRevoked(certificate *x509.Certificate, locations *core.CR
 	// checked. Only then is "not revoked" a real answer and not just a missing CRL.
 	determined := false
 	for _, identifier := range identifiers {
-		status, covered, err := R.checkCrl(issuerRDNSequence, certificate.SerialNumber, identifier)
+		status, covered, err := R.checkCrl(issuerRDNSequence, certificate.SerialNumber, certificate.AuthorityKeyId, identifier)
 		if err != nil {
 			return nil, err
 		}
@@ -401,9 +409,10 @@ func (R *Repository) IsRevoked(certificate *x509.Certificate, locations *core.CR
 	return &core.RevocationStatus{Determined: determined}, nil
 }
 
-// checkCrl looks up the certificate in one CRL. covered reports whether the CRL is loaded and
-// was issued by the certificate's issuer, so that a "not revoked" result can be trusted.
-func (R *Repository) checkCrl(issuer *pkix.RDNSequence, serial *big.Int, identifier string) (status *core.RevocationStatus, covered bool, err error) {
+// checkCrl looks up the certificate in one CRL. covered reports whether the CRL is loaded, fresh,
+// and was issued by the certificate's issuer with the key that issued the certificate, so that a
+// "not revoked" result can be trusted.
+func (R *Repository) checkCrl(issuer *pkix.RDNSequence, serial *big.Int, certAuthorityKeyID []byte, identifier string) (status *core.RevocationStatus, covered bool, err error) {
 	repositoryEntry := R.getEntrySync(identifier)
 	if repositoryEntry == nil {
 		return &core.RevocationStatus{}, false, nil
@@ -426,7 +435,7 @@ func (R *Repository) checkCrl(issuer *pkix.RDNSequence, serial *big.Int, identif
 			zap.String("crl", repositoryEntry.CRLLoader.GetDescription()))
 		return status, false, nil
 	}
-	if metaInfo.Issuer.String() != issuer.String() {
+	if metaInfo.Issuer.String() != issuer.String() || !signedWithKeyOf(repositoryEntry, certAuthorityKeyID) {
 		return status, false, nil
 	}
 	if err := checkCRLFreshness(metaInfo, time.Now()); err != nil {
@@ -780,4 +789,37 @@ func (R *Repository) closeRepositoryEntry(entry *Entry, id string) {
 		entry.CRLStore.Close()
 	}
 	delete(R.crlRepository, id) // deleting while ranging over the map in Close is allowed in Go
+}
+
+// cacheStoreInfo caches what lookups need from the store of entry: the meta info and the
+// identifiers of the key that signed the CRL. The caller holds the entry's write lock.
+func cacheStoreInfo(entry *Entry) {
+	entry.metaInfo = readMetaInfo(entry.CRLStore)
+	entry.crlKeyID = nil
+	entry.signerKeyID = nil
+	if extMetaInfo, err := entry.CRLStore.GetCRLExtMetaInfo(); err == nil {
+		entry.crlKeyID = extMetaInfo.AuthorityKeyID
+	}
+	if signer, err := entry.CRLStore.GetCRLSignatureCert(); err == nil && signer.Certificate != nil {
+		entry.signerKeyID = signer.Certificate.SubjectKeyId
+	}
+}
+
+// signedWithKeyOf reports whether the CRL of entry was signed with the key that issued the
+// certificate with the given Authority Key Identifier. A CA can have several keys under the
+// same name (for example after a key renewal), each with its own CRL; a CRL of another key
+// says nothing about a certificate. The key is compared by the CRL's Authority Key Identifier,
+// or else by the Subject Key Identifier of its verified signer. Without these identifiers only
+// the name can be compared, as RFC 5280 allows. The caller holds the entry's lock.
+func signedWithKeyOf(entry *Entry, certAuthorityKeyID []byte) bool {
+	if len(certAuthorityKeyID) == 0 {
+		return true
+	}
+	if len(entry.crlKeyID) > 0 {
+		return bytes.Equal(entry.crlKeyID, certAuthorityKeyID)
+	}
+	if len(entry.signerKeyID) > 0 {
+		return bytes.Equal(entry.signerKeyID, certAuthorityKeyID)
+	}
+	return true
 }
