@@ -87,19 +87,9 @@ func (R *Repository) RegisterCRL(crlLocations *core.CRLLocations, chains *core.C
 	if err != nil {
 		return "", false, fmt.Errorf("could not calculate crl location identifier: %v", err)
 	}
-	entry, crlAdded := R.getOrAddEntry(identifier, loader, chains, crlLocations)
-	if crlAdded {
-		// store the locations right away, so that every later load or update can find them,
-		// no matter which path loads the CRL first
-		entry.entryLock.Lock()
-		if entry.CRLStore != nil {
-			err = entry.CRLStore.UpdateCRLLocations(crlLocations)
-		}
-		entry.entryLock.Unlock()
-		if err != nil {
-			return "", false, err
-		}
-	}
+	// the entry keeps the locations, and they're written into every store it opens or loads
+	// (ensureStore, readDownloadedCRL), so every later update can find them
+	_, crlAdded := R.getOrAddEntry(identifier, loader, chains, crlLocations)
 	return identifier, crlAdded, nil
 }
 

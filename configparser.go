@@ -123,7 +123,7 @@ func parseCRLConfig(crlConfig *config.CRLConfig) (*config.CRLConfigParsed, error
 		}
 	}
 
-	retryInterval, err := parsePredefinedCRLRetryInterval(crlConfig)
+	retryInterval, err := parsePositiveDuration("predefined_crl_retry_interval", crlConfig.PredefinedCRLRetryInterval, defaultPredefinedCRLRetryInterval)
 	if err != nil {
 		return nil, err
 	}
@@ -159,19 +159,6 @@ func parseCRLConfig(crlConfig *config.CRLConfig) (*config.CRLConfigParsed, error
 
 const defaultPredefinedCRLRetryInterval = 10 * time.Second
 
-func parsePredefinedCRLRetryInterval(crlConfig *config.CRLConfig) (time.Duration, error) {
-	if len(crlConfig.PredefinedCRLRetryInterval) == 0 {
-		return defaultPredefinedCRLRetryInterval, nil
-	}
-	interval, err := time.ParseDuration(crlConfig.PredefinedCRLRetryInterval)
-	if err != nil {
-		return 0, fmt.Errorf("predefined_crl_retry_interval not recognized: %w", err)
-	}
-	if interval <= 0 {
-		return 0, fmt.Errorf("predefined_crl_retry_interval must be positive: %s", crlConfig.PredefinedCRLRetryInterval)
-	}
-	return interval, nil
-}
 
 func calculateConfigHash(ocspConfig *config.OCSPConfig, crlConfig *config.CRLConfig, mode string) (string, error) {
 	ocspHash, err := calculateOcspConfigHash(ocspConfig)
