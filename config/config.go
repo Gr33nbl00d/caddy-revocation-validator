@@ -100,7 +100,8 @@ type CRLConfig struct {
 	// A download that keeps receiving data is not aborted, however long it takes.
 	// See: https://github.com/Gr33nbl00d/caddy-revocation-validator#download_idle_timeout
 	DownloadIdleTimeout string `json:"download_idle_timeout,omitempty"`
-	// DownloadMaxDuration Aborts a CRL download that takes longer than this in total (Optional) (Default: 0 = no limit)
+	// DownloadMaxDuration Aborts a CRL download attempt that takes longer than this (Optional) (Default: 0 = no limit)
+	// It applies to each attempt; a failed download is retried up to 5 times.
 	// See: https://github.com/Gr33nbl00d/caddy-revocation-validator#download_max_duration
 	DownloadMaxDuration string `json:"download_max_duration,omitempty"`
 }

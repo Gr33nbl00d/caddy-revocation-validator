@@ -308,7 +308,8 @@ A download that keeps receiving data is **not** aborted, however long it takes, 
 A failed download is retried up to 5 times.
 
 ### download_max_duration
-Aborts a CRL download that takes longer than this in total, even if data keeps arriving (Optional) (Default: 0 = no limit)
+Aborts a CRL download attempt that takes longer than this, even if data keeps arriving (Optional) (Default: 0 = no limit)
+The limit applies to each attempt: a failed download is retried up to 5 times, so one load can take up to about 5 times this value.
 Set it to protect against a server that sends data so slowly that `download_idle_timeout` never fires.
 
 A CRL download only succeeds with HTTP status 200. Any other status (for example an error page with 404) counts as a failed download.
