@@ -184,7 +184,7 @@ Possible Values:
 How the `prefer_*` modes decide:
 * CRLs from `crl_urls` and `crl_files` are **always** checked first. They are configured on purpose, for example to revoke certificates the CA's OCSP responder doesn't know about, so a certificate listed in them is denied even if OCSP says it is good. The preference only decides between OCSP and the CRLs from the certificate's CDP extension.
 * The preferred method runs first. If it gives a definite answer, it decides and the other method is skipped.
-  OCSP gives a definite answer when a responder says "good" or "revoked". A CRL gives one when a loaded CRL from the certificate's issuer is available.
+  OCSP gives a definite answer when a responder says "good" or "revoked". A CRL gives one when a loaded, unexpired CRL from the certificate's issuer is available that was signed with the key that issued the certificate (a CA can have several keys under one name, for example after a key renewal).
 * If the preferred method can't decide, the other method is tried. Examples: no OCSP server in AIA, the responder is unreachable or answers "unknown", or no CRL from the issuer is loaded.
 * Strict modes always fail. If `ocsp_aia_strict` or `crl_cdp_strict` is set and that method can't decide, the connection is denied, and there is no fallback to the other method.
 * If neither method can decide and no strict mode applies, the connection is allowed and a warning is logged.
