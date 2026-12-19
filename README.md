@@ -413,3 +413,14 @@ Some features are still missing:
 * Allow overriding of OCSP locations and CRL locations via config
 * Support AIA extension to retrieve certificate from url if defined (CRL+OCSP)
 * OCSP Caching is not fully compliant with RFC 5019 Section 6 - Caching Recommendations as HTTP caching directives are not used
+* Support more CRL signature algorithms: only RSA PKCS#1 v1.5 and ECDSA are supported, RSA-PSS and Ed25519 are missing (a CRL signed with them can't be verified)
+* Export metrics through Caddy's Prometheus metrics, for example the age and `nextUpdate` of each CRL, failed downloads and retries, and OCSP response times
+* Add a section "Recommended settings" to this README that explains when to enable the strict options (`crl_cdp_strict`, `ocsp_aia_strict`), and the trade-off between availability and security. The defaults allow a connection when the revocation status can't be determined
+
+Some technical debt:
+
+* Add fuzz tests (Go native fuzzing) for the ASN.1 and streaming CRL parser, which processes CRLs downloaded over plain HTTP
+
+Known limitation:
+
+* Revocation is checked during the TLS handshake. Connections that are already established stay open when their client certificate is revoked later.
