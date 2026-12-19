@@ -28,14 +28,14 @@ type keyPair struct {
 	key  crypto.Signer
 }
 
-func newKey(t *testing.T) crypto.Signer {
+func newKey(t testing.TB) crypto.Signer {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
 	return key
 }
 
 // issue creates a certificate from template, signed by parent (self-signed if parent is nil).
-func issue(t *testing.T, template *x509.Certificate, parent *keyPair) *keyPair {
+func issue(t testing.TB, template *x509.Certificate, parent *keyPair) *keyPair {
 	key := newKey(t)
 	if template.SerialNumber == nil {
 		template.SerialNumber = big.NewInt(atomic.AddInt64(&serialCounter, 1))
@@ -55,7 +55,7 @@ func issue(t *testing.T, template *x509.Certificate, parent *keyPair) *keyPair {
 	return &keyPair{cert: cert, key: key}
 }
 
-func newCA(t *testing.T, name string) *keyPair {
+func newCA(t testing.TB, name string) *keyPair {
 	return issue(t, &x509.Certificate{
 		Subject:               pkix.Name{CommonName: name},
 		IsCA:                  true,
@@ -64,7 +64,7 @@ func newCA(t *testing.T, name string) *keyPair {
 	}, nil)
 }
 
-func newClient(t *testing.T, ca *keyPair, serial int64) *x509.Certificate {
+func newClient(t testing.TB, ca *keyPair, serial int64) *x509.Certificate {
 	return issue(t, &x509.Certificate{
 		SerialNumber: big.NewInt(serial),
 		Subject:      pkix.Name{CommonName: "client"},
@@ -72,7 +72,7 @@ func newClient(t *testing.T, ca *keyPair, serial int64) *x509.Certificate {
 	}, ca).cert
 }
 
-func newResponderCert(t *testing.T, ca *keyPair, usages []x509.ExtKeyUsage, notBefore, notAfter time.Time) *keyPair {
+func newResponderCert(t testing.TB, ca *keyPair, usages []x509.ExtKeyUsage, notBefore, notAfter time.Time) *keyPair {
 	return issue(t, &x509.Certificate{
 		Subject:     pkix.Name{CommonName: "ocsp responder"},
 		ExtKeyUsage: usages,
@@ -92,7 +92,7 @@ type responseOptions struct {
 	nextUpdate   time.Time
 }
 
-func buildResponse(t *testing.T, o responseOptions) []byte {
+func buildResponse(t testing.TB, o responseOptions) []byte {
 	template := ocsp.Response{
 		Status:       o.status,
 		SerialNumber: o.serial,
