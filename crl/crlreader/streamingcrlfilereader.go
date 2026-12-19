@@ -23,7 +23,20 @@ type StreamingCRLFileReader struct {
 	hashingCRLReaderFactory HashingCRLReaderFactory
 }
 
-func (S StreamingCRLFileReader) ReadCRL(crlProcessor CRLProcessor, crlFilePath string) (*CRLReadResult, error) {
+// ReadCRL reads the CRL in crlFilePath and reports its entries to crlProcessor. The CRL is usually
+// downloaded over plain HTTP and is read before its signature is checked, so any input must be
+// handled: a malformed CRL is an error, never a panic (a panic in a background update would end
+// the whole Caddy process).
+func (S StreamingCRLFileReader) ReadCRL(crlProcessor CRLProcessor, crlFilePath string) (result *CRLReadResult, err error) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			result, err = nil, fmt.Errorf("malformed crl: %v", recovered)
+		}
+	}()
+	return S.readCRL(crlProcessor, crlFilePath)
+}
+
+func (S StreamingCRLFileReader) readCRL(crlProcessor CRLProcessor, crlFilePath string) (*CRLReadResult, error) {
 
 	crlFile, err := os.Open(crlFilePath)
 	if err != nil {
@@ -169,6 +182,9 @@ func (S StreamingCRLFileReader) findAlgorithmIdentifierInCRL(file *os.File) (*pk
 		return nil, err
 	}
 	algoIdOffset = algoIdOffset.Add(algoIdOffset, tbsCertListTL.CalculateTLVLength())
+	if !algoIdOffset.IsInt64() {
+		return nil, fmt.Errorf("crl length %s is too large", algoIdOffset.String())
+	}
 	err = reader.Discard(algoIdOffset.Int64())
 	if err != nil {
 		return nil, err

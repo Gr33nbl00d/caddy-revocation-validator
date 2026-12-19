@@ -717,3 +717,50 @@ func TestParseSubjectRDNSequence(t *testing.T) {
 	assert.Nil(t, err)
 	assert.Equal(t, expectedResult.String(), result.String())
 }
+
+func TestManipulatedLengthsAreErrorsNotPanics(t *testing.T) {
+	tests := map[string][]byte{
+		// length 2^64-1: Int64() would be negative and make() would panic
+		"length beyond int64": {0x17, 0x88, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, '2', '6'},
+		// length 1 TB: would allocate huge amounts of memory
+		"length beyond the element limit": {0x17, 0x85, 0x01, 0x00, 0x00, 0x00, 0x00, '2', '6'},
+		// length 2^71
+		"length with 9 bytes": {0x17, 0x89, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00},
+	}
+	for name, input := range tests {
+		t.Run(name, func(t *testing.T) {
+			assert.NotPanics(t, func() {
+				_, err := ReadUtcTime(bufio.NewReader(bytes.NewReader(input)))
+				assert.Error(t, err)
+			})
+		})
+	}
+	bitString := []byte{0x03, 0x88, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF}
+	assert.NotPanics(t, func() {
+		_, err := ParseBitString(bufio.NewReader(bytes.NewReader(bitString)))
+		assert.Error(t, err)
+	})
+	octetString := []byte{0x04, 0x88, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF}
+	assert.NotPanics(t, func() {
+		_, err := ParseOctetString(bufio.NewReader(bytes.NewReader(octetString)))
+		assert.Error(t, err)
+	})
+	integer := []byte{0x02, 0x88, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF}
+	assert.NotPanics(t, func() {
+		_, err := ReadBigInt(bufio.NewReader(bytes.NewReader(integer)))
+		assert.Error(t, err)
+	})
+}
+
+func TestReadExpectedBytesLimits(t *testing.T) {
+	reader := bufio.NewReader(bytes.NewReader([]byte{1, 2, 3}))
+	_, err := ReadExpectedBytes(reader, -1)
+	assert.Error(t, err)
+	_, err = ReadExpectedBytes(reader, MaxElementLength+1)
+	assert.Error(t, err)
+	got, err := ReadExpectedBytes(reader, 3)
+	assert.NoError(t, err)
+	assert.Equal(t, []byte{1, 2, 3}, got)
+	_, err = ReadExpectedBytes(reader, 1)
+	assert.ErrorContains(t, err, "end of file")
+}

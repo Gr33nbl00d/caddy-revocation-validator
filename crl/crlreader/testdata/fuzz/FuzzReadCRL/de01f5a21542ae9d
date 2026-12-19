@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("000\x0100\n\x06\b\x86\xce0\xdb\xdb\xdb\xdb0")

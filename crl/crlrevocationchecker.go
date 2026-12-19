@@ -318,6 +318,12 @@ func (c *CRLRevocationChecker) initCRLUpdateTicker() {
 
 }
 func (c *CRLRevocationChecker) updateCRLs(forceUpdate bool) {
+	// it runs in its own goroutine: a panic must not end the Caddy process
+	defer func() {
+		if err := recover(); err != nil {
+			log.Printf("[PANIC] crl update: %v\n%s", err, debug.Stack())
+		}
+	}()
 	c.updateMutex.Lock()
 	defer c.updateMutex.Unlock()
 
