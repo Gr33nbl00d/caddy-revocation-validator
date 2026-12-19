@@ -166,16 +166,23 @@ Repository (crl/crlrepository)          map[locationID]*Entry, each Entry has it
 - `crl_urls` → `URLLoader`, `crl_files` → `FileLoader` ("predefined CRLs"). During **Provision**
   they're registered with `Repository.RegisterCRL`, which stores their locations right away. They're
   then loaded once, independent of `crl_fetch_mode`, which is a CDP setting. Afterwards:
-  - **Registration errors** (invalid URL, a store that can't be created) fail provisioning, so
-    Caddy refuses the config. Everything opened so far is closed again (`RevocationChecker.Provision`
-    calls `Cleanup`), so a retry can reopen the leveldb stores.
-  - **Loading** happens entirely in the background (`startPredefinedCRLLoading`): the first attempt
-    runs right after `Provision` returns, so Caddy never waits for the network. **Load errors**
-    (server unreachable, file missing) never fail provisioning, so Caddy also starts while the
-    network is still coming up after a reboot. A warning is logged, and the same goroutine retries
-    every `predefined_crl_retry_interval` (default 10s) until all of them are loaded. It is serialized with the regular updates through
-    the checker's `updateMutex`. Downloads go through `loadCRLDetached`, which doesn't hold the entry lock while
-    downloading, so a slow server never blocks handshakes.
+  - **Registration errors** (an invalid URL) fail provisioning, so Caddy refuses the config.
+    Everything opened so far is closed again (`RevocationChecker.Provision` calls `Cleanup`). A
+    **store that can't be opened** (for example because the leveldb lock is held by the Caddy next
+    to a `caddy validate`) is **not** an error: the entry is registered without a store and opens it
+    on its next load. `Provision` has no other side effects (see below), so `caddy validate` next to
+    a running Caddy works.
+  - **Everything else happens in the background** (`startBackgroundWork`), so Caddy never waits for
+    the network: first leftover removal (§6.6), then the **predefined CRL watch**
+    (`watchPredefinedCRLs`). Its first run loads or updates every predefined CRL; a failure logs
+    "could not be loaded during startup". Afterwards, every `predefined_crl_retry_interval`
+    (default 10s), each predefined CRL that is **not loaded or not fresh** is loaded again. That
+    covers a network that comes up late, a CA that publishes late, and a store lost in a failed
+    update. After each failure the next attempt of that CRL is delayed twice as long, from
+    `predefined_crl_retry_interval` up to `update_interval`, counted from the end of the attempt
+    (`retryDelay`). The delay resets once the CRL is usable. The watch is serialized with the
+    regular updates through the checker's `updateMutex`. Downloads go through `loadCRLDetached`,
+    which doesn't hold the entry lock while downloading, so a slow server never blocks handshakes.
   - With `predefined_crl_strict` (**default true**), `CRLRevocationChecker.IsRevoked` returns an
     error (deny) while any predefined CRL is not loaded or not fresh. With `false`, such a CRL is
     simply undetermined. Like all strict flags it only applies when the CRL check runs.
@@ -232,8 +239,9 @@ Repository (crl/crlrepository)          map[locationID]*Entry, each Entry has it
   their only candidates are `trusted_signature_certs_files`. With `verify`, `validateConfig`
   therefore requires at least one trusted signature certificate
   (`validatePredefinedCRLSignatures`). Otherwise Caddy refuses to start.
-- `verify`: if this fails, the CRL is rejected (load returns an error, and an update keeps the old
-  data).
+- `verify`: if this fails, the CRL is rejected. Every load and update reads the CRL into a
+  temporary store first and only swaps it into the store in use after the signature check, so a
+  rejected CRL is never written there, also not on disk.
 - `verify_log`: logs a warning and keeps the CRL.
 - `none`: skips verification.
 - The signer that worked is saved in the store (`#CRL_SIG_CERT#`) and reused as the trust anchor
@@ -249,30 +257,47 @@ Repository (crl/crlrepository)          map[locationID]*Entry, each Entry has it
 | Value | ASN.1-serialized `pkix.RevokedCertificate` | same |
 | Metadata keys | `#META#`, `#META#_EXT`, `#CRL_SIG_CERT#`, `#CRL_LOCATIONS#` | same |
 | Location | process memory | `work_dir/<configHash>/<locationID>/` |
-| Survives restart | no | yes: a non-empty store is marked `Loaded` immediately |
+| Survives restart | no | yes: used right away if trusted (see below) |
 | Memory | about 500 MB per 1M entries (README) | roughly constant |
 
-An **update** always builds a new temporary store (leveldb: a `crl_<uuid>_tmp` dir), fills it, and
-then calls `oldStore.Update(newStore)`. For leveldb this closes both DBs, renames old → temp, renames
-new → final and reopens it. Every step retries for Windows. If it fails, the temp store is deleted.
+**Every load and update** builds a new temporary store (leveldb: a `crl_<uuid>_tmp` dir), fills it,
+verifies the signature, and only then calls `swapStore` → `oldStore.Update(newStore)`. For leveldb
+this closes both DBs, renames old → temp, renames new → final and reopens it. Every step retries for
+Windows. If the swap fails, the store in use may be gone: the entry is kept **registered** but
+marked not loaded and without store, and the next load (`ensureStore`) recreates it. For predefined
+CRLs the watch does that within `predefined_crl_retry_interval`.
+
+**A persisted store at startup** (`ensureStore`, `isTrustedStoredCRL`) is only used right away if
+it can be trusted: in `verify` mode it must have a verified signer stored (`#CRL_SIG_CERT#`). A store
+without one was written by a load whose signature check failed or by an older version, so its CRL is
+loaded again instead. The CRL meta info (issuer, `thisUpdate`, `nextUpdate`) is cached in the entry
+(`Entry.metaInfo`), so lookups don't read and decode it from the store.
+
 **Cleanup of the disk storage:**
-- Download temp files (`work_dir/crl_*_tmp`) are deleted after each download, and leftovers by
-  `DeleteTempFilesIfExist` at startup.
+- Download temp files (`work_dir/crl_*_tmp`) are deleted after each download.
 - Temporary databases of an update live **inside** the configuration directory
-  (`work_dir/<hash>/crl_<uuid>_tmp`). Leftovers, from an interrupted update or an old copy that
-  couldn't be deleted, are removed when the CRL checker of that configuration starts
-  (`crlstore.DeleteLeftoverTempEntries`). At that point no update of that configuration runs yet.
+  (`work_dir/<hash>/crl_<uuid>_tmp`).
+- Leftovers of both (from an interrupted download or update, or an old copy that couldn't be
+  deleted) are removed by the background work of the CRL checker (`removeLeftovers` →
+  `crlstore.DeleteLeftoverTempEntries`), but **only if not modified for an hour**
+  (`crlstore.LeftoverMinAge`, newest time of the entry and its direct children). A download or
+  update that is still running, of another configuration in the same `work_dir` or of the Caddy
+  next to a `caddy validate`, keeps writing and is never removed.
 - **Unused configuration directories** are removed by `RevocationCheckerRepository.cleanUnusedStorage`
   (`storagecleanup.go`), 5 minutes after startup and then every 24 h, like Caddy's own storage
   cleaning. Only directories whose name is a config hash (64 lowercase hex characters) are
   considered, in the work dirs of all active configurations, and those of active configurations are
-  kept. The cleanup doesn't happen in `Cleanup`, because Caddy calls that on every shutdown too, and
+  kept. Under the repository lock they're only **renamed** to `crl_unused_<hash>_tmp`, which is
+  fast; they're removed after the lock is released, so handshakes don't stall. A rename target that
+  can't be removed is a leftover and goes later. The cleanup doesn't happen in `Cleanup`, because Caddy calls that on every shutdown too, and
   CRLs on disk must survive restarts. The 5-minute delay lets Caddy provision all configurations
   first. **A `work_dir` must not be shared by several Caddy instances.** The worst case of removing
   a directory too early (an old configuration coming back) is that its CRLs are downloaded again.
 
 ### 6.7 Updates
-- `initCRLUpdateTicker`: runs one update right away, then one per `update_interval`.
+- `initCRLUpdateTicker`: one update per `update_interval`. There's no update right away at
+  startup: the predefined CRLs are loaded by the background work, and other CRLs are only added by
+  handshakes, so an immediate run would download every predefined CRL a second time.
 - `updateCRLs` holds the checker's own `updateMutex`. Non-forced runs are skipped if this checker's last update
   finished less than `interval/2` ago. Different configurations have separate checkers, so they never
   wait for or skip each other.
@@ -342,6 +367,7 @@ Fix each one in its own change, with tests.
 | 10 | Config | **Fixed** (branch `bugfixes`): `trusted_*_certs_files` accept DER and PEM, and every certificate of a PEM bundle is used. Before, only PEM worked, only the first certificate of a bundle was loaded, and a file starting with another PEM block (such as a key) failed. | `configparser.go` `parseCertsFromFile` |
 | 11 | Lifecycle | **Fixed** (branch `bugfixes`): closed CRL entries and released checkers are removed from their maps instead of being set to `nil`, and a checker is unregistered even if its cleanup fails. The update goroutine leak is fixed too. An update that is already running when `Cleanup` is called finishes in the background, by design, so a reload isn't blocked. | `RevocationCheckerRepository.go`, `crlrepository.go` |
 | 12 | Updates | **Fixed** (branch `bugfixes`): the update mutex and the time of the last update used to be package globals shared by all configurations, so one configuration's update could make another skip its own or wait for it. They now belong to each CRL checker. | `crl/crlrevocationchecker.go` |
+| 19 | Review | **Fixed** (branch `bugfixes`, findings of a code review): the first load of a CRL wrote into the store in use before its signature check, so with disk storage a rejected CRL was used after a restart (now temporary store + trusted-store check). A failed store swap removed the entry, and a predefined CRL was lost until restart (entry kept, store recreated). An expired predefined CRL was only retried at the next regular update (now watched). `caddy validate` next to a running Caddy failed on the store lock and could remove its running downloads (store-open errors non-fatal, leftovers only after an hour). Also: retry backoff, janitor doesn't hold the lock while deleting, no double download at startup, cached CRL meta info. | `crlrepository`, `crlrevocationchecker.go`, `storagecleanup.go` |
 | 18 | Config | **Fixed** (branch `bugfixes`): `crl_urls`/`crl_files` with `signature_validation_mode verify` but without `trusted_signature_certs_files` could never be verified, because they're loaded at startup when no client chain is available. They never loaded, and with `predefined_crl_strict` every client was denied forever. `validateConfig` now rejects this combination with a clear message. Found by the integration test. | `revocation.go` `validatePredefinedCRLSignatures` |
 | 17 | CRL | **Fixed** (branch `bugfixes`): a client certificate whose CDP only has unsupported URLs (for example `ldap://`, as Microsoft AD CS issues by default) was denied even without `crl_cdp_strict`, because the lookup returned "no suitable crl loader found" as an error. Now such a CDP CRL just can't decide, and only strict mode denies. Found by `TestCDPWithOnlyUnsupportedSchemes`. | `crlrepository.IsRevoked` |
 | 13 | Storage | **Fixed** (branch `bugfixes`): directories of configurations that are no longer used are removed 5 minutes after startup and then daily (§6.6). Leftover temporary databases inside a configuration directory are removed at startup too. Before, the startup cleanup only looked directly in `work_dir` and never found them, although the log promised it. | `storagecleanup.go`, `crlstore.DeleteLeftoverTempEntries` |

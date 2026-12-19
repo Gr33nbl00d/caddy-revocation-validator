@@ -48,7 +48,7 @@ with retries because Windows holds file locks.
 | `RevocationCheckerRepository.go` | Process-global, reference-counted checkers keyed by config hash |
 | `revocation_checker.go` | Runs the methods in mode order (preferred first, fallback if undetermined, strict = deny) |
 | `config/` | JSON config structs (public API) and enums |
-| `ocsp/` | OCSP client and response cache (`cache2go`) |
+| `ocsp/` | OCSP client, response validation (`responseverifier.go`) and the per-configuration response cache (`responsecache.go`) |
 | `crl/crlrevocationchecker.go` | CRL checker: config CRLs, CDP handling, update ticker |
 | `crl/crlrepository/` | One entry per CRL location: load, update, signature verify, lookup |
 | `crl/crlloader/` | Fetch a CRL to a temp file: URL, file, multi-CDP fallback |

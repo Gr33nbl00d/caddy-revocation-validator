@@ -19,6 +19,7 @@ import (
 	"github.com/gr33nbl00d/caddy-revocation-validator/crl/crlstore"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/syndtr/goleveldb/leveldb"
 	"go.uber.org/zap"
 )
 
@@ -289,4 +290,33 @@ func TestProvisionRemovesLeftoverDatabasesOfItsConfiguration(t *testing.T) {
 	assert.Eventually(t, func() bool { _, err := os.Stat(leftover); return os.IsNotExist(err) }, 10*time.Second, 10*time.Millisecond,
 		"leftover of an interrupted update of this configuration, removed in the background")
 	assert.DirExists(t, otherConfig, "other configurations are not touched")
+}
+
+func TestProvisionSucceedsWhileAnotherProcessHoldsTheStore(t *testing.T) {
+	// like "caddy validate" next to a running Caddy, which holds the leveldb lock
+	pki := newTestPKI(t)
+	crlFile := filepath.Join(t.TempDir(), "ca.crl")
+	pki.writeCRL(t, crlFile)
+	cfg := newConfig(t, pki, crlFile, true)
+	cfg.StorageTypeParsed = config.Disk
+
+	first := provision(t, cfg)
+	waitUntilLoaded(t, first, pki)
+	require.NoError(t, first.Cleanup())
+	stores, err := filepath.Glob(filepath.Join(cfg.WorkDir, "test", "*"))
+	require.NoError(t, err)
+	require.Len(t, stores, 1)
+	lock, err := leveldb.OpenFile(stores[0], nil) // the other process
+	require.NoError(t, err)
+
+	second := &CRLRevocationChecker{}
+	start := time.Now()
+	require.NoError(t, second.Provision(cfg, zap.NewNop(), "test"), "a locked store is not a configuration error")
+	t.Cleanup(func() { _ = second.Cleanup() })
+	assert.Less(t, time.Since(start), 30*time.Second)
+	_, err = second.IsRevoked(pki.good, pki.chains(pki.good))
+	assert.Error(t, err, "strict mode denies while the store can't be opened")
+
+	require.NoError(t, lock.Close()) // the other process is gone
+	waitUntilLoaded(t, second, pki)
 }
