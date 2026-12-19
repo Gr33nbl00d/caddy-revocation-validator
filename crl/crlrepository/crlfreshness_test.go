@@ -18,7 +18,7 @@ func loadTestCRLWithDates(t *testing.T, repo *Repository, thisUpdate, nextUpdate
 	repo.crlReader = &TestingCRLReader{thisUpdate: thisUpdate, nextUpdate: nextUpdate}
 	loader, err := repo.crlLoaderFactory.CreatePreferredCrlLoader(nil, nil)
 	require.NoError(t, err)
-	entry, _, err := repo.getOrAddEntry(testCRLIdentifier, loader, nil)
+	entry, _ := repo.getOrAddEntry(testCRLIdentifier, loader, nil, &core.CRLLocations{})
 	require.NoError(t, err)
 	require.NoError(t, repo.loadActively(entry, nil, &core.CRLLocations{}))
 	return entry

@@ -292,7 +292,7 @@ func TestIsRevokedStrictLoadedWithRevokedCert(t *testing.T) {
 
 	loader, err := loaderFactory.CreatePreferredCrlLoader(nil, nil)
 	assert.NoError(t, err)
-	entry, b, err := repo.getOrAddEntry(testCRLIdentifier, loader, nil)
+	entry, b := repo.getOrAddEntry(testCRLIdentifier, loader, nil, &core.CRLLocations{})
 	assert.True(t, b)
 	assert.NoError(t, err)
 	err = repo.loadActively(entry, nil, crlLocations)
@@ -351,7 +351,7 @@ func TestIsRevokedStrictLoadedWithNonRevokedCert(t *testing.T) {
 
 	loader, err := loaderFactory.CreatePreferredCrlLoader(nil, nil)
 	assert.NoError(t, err)
-	entry, b, err := repo.getOrAddEntry(testCRLIdentifier, loader, nil)
+	entry, b := repo.getOrAddEntry(testCRLIdentifier, loader, nil, &core.CRLLocations{})
 	assert.True(t, b)
 	assert.NoError(t, err)
 	err = repo.loadActively(entry, nil, crlLocations)

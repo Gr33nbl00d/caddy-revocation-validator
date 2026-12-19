@@ -37,7 +37,7 @@ func newTestRepository(t *testing.T) *Repository {
 func loadTestCRL(t *testing.T, repo *Repository) {
 	loader, err := repo.crlLoaderFactory.CreatePreferredCrlLoader(nil, nil)
 	require.NoError(t, err)
-	entry, _, err := repo.getOrAddEntry(testCRLIdentifier, loader, nil)
+	entry, _ := repo.getOrAddEntry(testCRLIdentifier, loader, nil, &core.CRLLocations{})
 	require.NoError(t, err)
 	require.NoError(t, repo.loadActively(entry, nil, &core.CRLLocations{}))
 }
@@ -93,7 +93,7 @@ func TestIsRevokedWithEntryNotLoadedIsUndetermined(t *testing.T) {
 	repo := newTestRepository(t)
 	loader, err := repo.crlLoaderFactory.CreatePreferredCrlLoader(nil, nil)
 	require.NoError(t, err)
-	_, _, err = repo.getOrAddEntry(testCRLIdentifier, loader, nil)
+	_, _ = repo.getOrAddEntry(testCRLIdentifier, loader, nil, &core.CRLLocations{})
 	require.NoError(t, err)
 
 	status, err := repo.IsRevoked(testCertificate(t, "Test Issuer", 1), nil)
